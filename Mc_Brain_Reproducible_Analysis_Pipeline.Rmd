@@ -1,0 +1,4877 @@
+---
+title: "Microchimerism in the Human Brain: Reproducible Analysis and Figure Notebook"
+author: "Sami B. Kanaan and co-authors"
+date: "2026-08-31"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+params:
+  rebuild_epilepsy_objects: false
+  rebuild_control_object: false
+  prepare_hla_inputs: false
+  run_hla_example: false
+  run_downstream_analyses: true
+editor_options:
+  chunk_output_type: console
+---
+
+# Purpose and execution notes
+
+This notebook consolidates the paper-facing analyses from the three working notebooks listed below and orders them according to the manuscript: preprocessing, variant-based Mc identification, genetic support, cell-type and transcriptional analyses, and abundance/age analyses. Candidate microchimeric nuclei are encoded as `Mc_cellector == "0"`; majority-genotype host nuclei are encoded as `Mc_cellector == "1"`.
+
+The default parameters load the saved analysis checkpoints and reproduce downstream results. Set `rebuild_epilepsy_objects` or `rebuild_control_object` to `true` to rerun the computationally intensive preprocessing sections. Set `prepare_hla_inputs` to `true` only when regenerating barcode manifests and split-BAM inputs. HLA BAM splitting and full-cohort phasing are cluster jobs and remain explicit manual steps.
+
+The notebook preserves the original project paths. It therefore assumes access to the Fred Hutch filesystem, the Cell Ranger, cellector, and souporcell outputs, the augmented Allen Human M1 reference object, and the installed R packages listed in the setup chunk. Start from a fresh R session and execute chunks in order.
+
+Analytical panels are created as named plot objects and the data-generating PDFs are saved where the working code supplied an export. Final manuscript typography and multi-panel layout adjustments that were performed in graphics software are outside this notebook.
+
+Source notebooks:
+
+- `/Volumes/Brain_SeqData/_R_ANALYSES/rmd/240822_JW_Brain_Aggr_Assemble_SBK.Rmd`
+- `/Volumes/Brain_SeqData/Weinstein_Nelson_BrainMMc/Hum_Prefrontal_gest_adult_cellector/comp_analysis_v5_SBK.Rmd`
+- `/Volumes/Brain_SeqData/Weinstein_Nelson_BrainMMc/Hum_Prefrontal_gest_adult_cellector/haplo_HLA_phasing_brain_SBK_final.Rmd`
+
+Superseded scrHLAtag analyses, exploratory CCA/merged-dataset tests, unused GO/Reactome work, interactive cell selection, naïve pseudobulk prototypes, and commented-out code were omitted.
+
+```{r setup}
+graphics.off()
+knitr::opts_chunk$set(
+  fig.width = 8,
+  fig.height = 6,
+  dpi = 300,
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  dev.args = list(bg = "transparent")
+)
+
+ROOT_DIR <- "/fh/fast/nelson_l/Brain_SeqData"
+stem <- "_R_ANALYSES"
+data_dir <- "_CellRanger_Souporcell_OUTS"
+
+DATA_DIR <- file.path(ROOT_DIR, data_dir)
+RES_DIR <- file.path(ROOT_DIR, stem, "res")
+RMD_DIR <- file.path(ROOT_DIR, stem, "rmd")
+CDS_DIR <- file.path(ROOT_DIR, stem, "cds")
+FIG_DIR <- file.path(ROOT_DIR, stem, "figs")
+DATA_DIR_2 <- file.path(ROOT_DIR, stem, "data")
+ROOT_PUBLIC <- file.path(
+  ROOT_DIR,
+  "Weinstein_Nelson_BrainMMc",
+  "Hum_Prefrontal_gest_adult_cellector"
+)
+ALLEN_REF <- file.path(
+  "~/001_Projects/15_SeqData/Allen_Brain_Map_hum_M1_10x",
+  "241226_seuratObj_Allen_humM1_10x_augmented.RDS"
+)
+
+# ## If "ALLEN_REF" object does not exist, follow these steps:
+# ## download the Human M1 10x data set from ALLEN BRAIN MAP: the gene expression matrix and the metadata files
+# ## https://portal.brain-map.org/atlases-and-data/rnaseq/human-m1-10x
+# #load the gene expression matrix
+# counts <- as.data.frame(fread("/Volumes/homes/001_Projects/15_SeqData/Allen_Brain_Map_hum_M1_10x/matrix.csv"))
+# colnames(counts)
+# rownames(counts)
+# rownames(counts) <- counts$sample_name
+# counts <- counts[,-1]
+# spmat <- Matrix(t(counts), sparse = T)
+# #load metadata and create ref seurat object
+# meta<-as.data.frame(fread("/Volumes/homes/001_Projects/15_SeqData/Allen_Brain_Map_hum_M1_10x/metadata.csv"))
+# colnames(meta)
+# rownames(meta)
+# rownames(meta) <- meta$sample_name
+# dim(spmat)
+# dim(meta)
+# ref <- CreateSeuratObject(counts = spmat, meta.data = meta)
+# #create embeddings with same parameters as the "seu" object
+# ref<-ref[,ref$nCount_RNA>lthresh]
+# ref<-ref[,ref$nCount_RNA<hthresh]
+# ref[["percent.mt"]] <- PercentageFeatureSet(ref, pattern = "^MT-")
+# ref<-ref[,ref$percent.mt<20]
+# ref <- NormalizeData(ref, normalization.method = "LogNormalize", scale.factor = 10000)
+# ref <- FindVariableFeatures(ref, selection.method = "vst", nfeatures = 10000)
+# ref <- ScaleData(ref)
+# ref <- RunPCA(ref, features = VariableFeatures(object = ref), npcs = 50)
+# ElbowPlot(ref, 50)
+# ref <- FindNeighbors(ref, dims = 1:40)
+# ref <- FindClusters(ref, resolution = 0.5)
+# ref <- RunUMAP(ref, dims = 1:40)
+# DimPlot_scCustom(ref, label = F)
+# DimPlot_scCustom(ref, group.by = "class_label")
+# DimPlot_scCustom(ref, group.by = "subclass_label")
+# ref$sample_name <- NULL # I should have removed the "sample_name" col in an earlier step (when I renamed the row names in the metadata) but okay to do it here also.
+# #with the new version of viewmastR, you can augment the 'ref' object, 
+# #by randomly boosting the numbers of cells in clusters with low cell counts. 
+# #this will enable the predicting algorithms perform better
+# ref_aug <- viewmastR::augment_data(ref, column = "subclass_label")
+# ref_aug <- FindVariableFeatures(ref_aug, selection.method = "vst", nfeatures = 10000) %>% NormalizeData() %>% ScaleData()
+# ref_aug <- RunPCA(ref_aug, features = VariableFeatures(object = ref_aug), npcs = 50)
+# ElbowPlot(ref_aug, 50) 
+# ref_aug<- FindNeighbors(ref_aug, dims = 1:40) %>% FindClusters(resolution = 2) %>% RunUMAP(dims = 1:40, n.components = 2)
+# DimPlot_scCustom(ref_aug, group.by = "subclass_label")
+
+
+HLA_PROJECT_ROOT <- ROOT_PUBLIC
+HLA_GTF <- "/fh/fast/furlan_s/grp/refs/GRCh38/gencode.v36.annotation.sorted.gtf.gz"
+BMMC_REFERENCE_RDS <- file.path(
+  "/fh/fast/furlan_s/user/skanaan/scrHLAtyping",
+  "_R_ANALYSES/221128_PB__AtoD_EWS__EtoG_HLA__H_NUP98_TSOdepl",
+  "cds/220526_seuratObj_AML402.RDS"
+)
+
+required_packages <- c(
+  "dplyr", "tidyr", "tibble", "stringr", "data.table",
+  "Seurat", "SeuratObject", "Matrix", "qs2", "readxl",
+  "ggplot2", "patchwork", "scCustomize", "viewmastR", "harmony",
+  "scrubletR", "pals", "scatterpie", "ComplexHeatmap", "circlize",
+  "dendextend", "ggrepel", "ggExtra", "edgeR", "msigdbr", "fgsea",
+  "purrr", "RANN", "pbmcapply", "RColorBrewer", "ggthemes", "scrHLAmatrix"
+)
+missing_packages <- required_packages[
+  !vapply(required_packages, requireNamespace, logical(1), quietly = TRUE)
+]
+if (length(missing_packages)) {
+  stop("Install the required packages before continuing: ",
+       paste(missing_packages, collapse = ", "))
+}
+
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(tibble)
+  library(stringr)
+  library(data.table)
+  library(Seurat)
+  library(Matrix)
+  library(qs2)
+  library(ggplot2)
+  library(patchwork)
+  library(scCustomize)
+  library(viewmastR)
+  library(harmony)
+  library(scrubletR)
+  library(pals)
+  library(scatterpie)
+  library(ComplexHeatmap)
+  library(ggrepel)
+})
+
+exp_colors2 <- c("red", "grey85", "yellow1", "goldenrod4", "darkblue")
+exp_colors5 <- c("grey85", "red", "gold", "orange", "cyan3", "violetred4", "black")
+pal_cellector <- c(`0` = "red", `1` = "grey85")
+study_colors <- c(
+  Feng_et_al = "#00A087FF",
+  Herring_et_al = "#7E57C2",
+  Lau_et_al = "#E69F00"
+)
+bmcols <- c(pals::sfc(40)[40], "grey70", pals::sfc(40)[c(1:9, 12, 14, 16, 19:24)])
+c25 <- c(
+  "dodgerblue2", "#E31A1C", "green4", "#6A3D9A", "#FF7F00", "black",
+  "gold1", "skyblue2", "#FB9A99", "palegreen2", "#CAB2D6", "#FDBF6F",
+  "gray70", "khaki2", "maroon", "orchid1", "deeppink1", "blue1",
+  "steelblue4", "darkturquoise", "green1", "yellow4", "yellow3",
+  "darkorange4", "brown"
+)
+
+thm_embedding <- theme(
+  axis.line = element_blank(),
+  axis.text = element_blank(),
+  axis.ticks = element_blank(),
+  axis.title = element_blank(),
+  plot.title = element_blank()
+)
+
+dir.create(FIG_DIR, recursive = TRUE, showWarnings = FALSE)
+set.seed(123)
+```
+
+## viewmastR compatibility with Seurat v5
+
+The original analysis used viewmastR code that passed Seurat's former `slot` argument. This one-time namespace patch changes that argument to `layer` before either preprocessing branch is run.
+
+```{r viewmastr_seurat5_compatibility}
+orig_get_counts_seurat <- getFromNamespace("get_counts_seurat", "viewmastR")
+
+patch_GetAssayData_slot <- function(expr) {
+  if (is.call(expr)) {
+    fn <- expr[[1L]]
+    is_GetAssayData <- identical(fn, as.name("GetAssayData")) ||
+      (
+        is.call(fn) &&
+        length(fn) == 3L &&
+        as.character(fn[[1L]]) %in% c("::", ":::") &&
+        identical(as.character(fn[[3L]]), "GetAssayData")
+      )
+    if (is_GetAssayData) {
+      nm <- names(expr)
+      if (!is.null(nm) && any(nm == "slot")) {
+        nm[nm == "slot"] <- "layer"
+        names(expr) <- nm
+      }
+    }
+    for (i in seq_along(expr)) {
+      expr[[i]] <- patch_GetAssayData_slot(expr[[i]])
+    }
+  }
+  expr
+}
+
+patched_get_counts_seurat <- orig_get_counts_seurat
+body(patched_get_counts_seurat) <- patch_GetAssayData_slot(
+  body(patched_get_counts_seurat)
+)
+assignInNamespace(
+  x = "get_counts_seurat",
+  value = patched_get_counts_seurat,
+  ns = "viewmastR"
+)
+```
+
+# Preprocessing and analysis checkpoints
+
+## Maternal-polymorphism-specific qPCR data (Table 1 and Supplementary Figure S6)
+
+The qPCR workbooks are prepared inputs. This chunk imports the specimen-level quantities and confidence intervals used in the paper-facing comparisons.
+
+```{r load_qpcr_data, eval=params$run_downstream_analyses}
+qpcr <- read.table(
+  file.path(DATA_DIR_2, "BRE_7_12_13_14_17_23_40_42_44_qPCRavrg_sex.csv"),
+  header = TRUE,
+  sep = ","
+)
+
+qpcr_all <- data.frame(
+  readxl::read_excel(
+    file.path(DATA_DIR_2, "BRE_MMc_all_qPCR_with_95CI.xlsx"),
+    col_names = TRUE,
+    sheet = "All Data"
+  ),
+  check.names = TRUE
+)
+qpcr_all <- qpcr_all[, c(1, 2, 15, 16, 18, 19, 20)]
+names(qpcr_all) <- c(
+  "method", "samp", "total_cells", "Mc_count", "Mc_gEq_per_1e6",
+  "Mc_per_1e6_Lo95CI", "Mc_per_1e6_Up95CI"
+)
+```
+
+## Epilepsy snRNA-seq preprocessing
+
+This section reconstructs the BRE 3′ and 5′ Seurat objects from Cell Ranger matrices, applies the manuscript QC thresholds, removes predicted doublets in two scrubletR passes, attaches souporcell and cellector classifications, assigns viewmastR identities, and creates the merged chemistry-specific checkpoints. It is skipped by default because the saved checkpoints are used downstream.
+
+```{r preprocess_epilepsy_read_and_qc, eval=params$rebuild_epilepsy_objects}
+dirs<-list.files(DATA_DIR)
+dirs<-dirs[grep("^JW", dirs)]
+fileroot<-file.path(DATA_DIR, "SAMPLE/outs/per_sample_outs/SAMPLE/count/sample_filtered_feature_bc_matrix.h5")
+files<-sapply(dirs, function(dir) gsub("SAMPLE", dir, fileroot))
+seus3p<-lapply(files, function(i) Read10X_h5(i))
+gc()
+
+dirs<-list.files(DATA_DIR)
+dirs<-dirs[grep("^5JW", dirs)]
+fileroot<-file.path(DATA_DIR, "SAMPLE/outs/per_sample_outs/SAMPLE/count/sample_filtered_feature_bc_matrix.h5")
+files<-sapply(dirs, function(dir) gsub("SAMPLE", dir, fileroot))
+seus5p<-lapply(files, function(i) Read10X_h5(i))
+gc()
+
+seuG3 <- lapply(seus3p, function(i) CreateSeuratObject(counts = i))
+seuG5 <- lapply(seus5p, function(i) CreateSeuratObject(counts = i))
+
+se3 <- seuG3 # saving seuG as a backup
+se5 <- seuG5 # saving seuG as a backup
+seu_QC <- function(seu) {
+  seu[["percent.mt"]] <- PercentageFeatureSet(seu, pattern = "^MT-")
+  seu$logUMI<-log10(seu$nCount_RNA)
+  lthresh<-500 # 1000 in single cells, 500 in single nuclei
+  hthresh<-25000 # 50000 in single cells, 25000 in single nuclei
+  seu<-seu[,seu$nCount_RNA>lthresh]
+  seu<-seu[,seu$nCount_RNA<hthresh]
+  seu<-seu[,seu$percent.mt < 10] # 20 in single cells, 10 in single nuclei, as naturally there is significanlty less Mt in nuclei preps
+  return(seu)
+}
+se3 <- pbmcapply::pbmclapply(se3, seu_QC, mc.cores = parallel::detectCores())
+se5 <- pbmcapply::pbmclapply(se5, seu_QC, mc.cores = parallel::detectCores())
+
+rm(seuG3, seuG5, seus3p, seus5p)
+gc()
+```
+
+```{r preprocess_epilepsy_normalize_cluster, eval=params$rebuild_epilepsy_objects}
+seu_clust <- function(seu) {
+  seu <- NormalizeData(seu, normalization.method = "LogNormalize", scale.factor = 10000)
+  seu <- FindVariableFeatures(seu, selection.method = "vst", nfeatures = 10000)
+  seu <- ScaleData(seu)
+  seu <- RunPCA(seu, features = VariableFeatures(object = seu), npcs = 50)
+  ElbowPlot(seu, 50)
+  seu <- FindNeighbors(seu, dims = 1:40)
+  seu <- FindClusters(seu, resolution = 0.5)
+  seu <- RunUMAP(seu, dims = 1:40)
+  return(seu)
+}
+se3 <- lapply(se3, seu_clust) # do not attempt to parallelize this function
+se5 <- lapply(se5, seu_clust)
+```
+
+```{r preprocess_epilepsy_scrublet, eval=params$rebuild_epilepsy_objects}
+seu_scrublet <- function(seu, thresh = 0.2) {
+  seu <- scrubletR::scrublet(seu) 
+  print(FeaturePlot_scCustom(seu, features = "doublet_scores"))
+  seu$doublets <- seu$doublet_scores > thresh
+  print(table(seu$doublets) / dim(seu@meta.data)[1])
+  seu <- seu[,seu$doublets %in% c("FALSE")]
+  return(seu)
+}
+
+se3 <- lapply(se3, seu_scrublet) # parallelizing this function results in an error
+se5 <- lapply(se5, seu_scrublet)
+
+se3 <- lapply(se3, seu_scrublet)
+se5 <- lapply(se5, seu_scrublet)
+
+se3 <- lapply(se3, seu_clust) 
+se5 <- lapply(se5, seu_clust)
+```
+
+```{r preprocess_epilepsy_genetic_assignments, eval=params$rebuild_epilepsy_objects}
+seu_souporcell <- function(seu, name, dir.pattern, data_dir = DATA_DIR) {
+  k <- 2 # for now 'k' is fixed at 2
+  dirs<-list.files(data_dir)
+  dirs<-dirs[grep(dir.pattern, dirs)]
+  souporroot <- file.path(data_dir, "SAMPLE/souporcell_K") 
+  souporfiles<- sapply(k, function(dir) gsub("K", dir, souporroot))
+  souporfiles<- sapply(dirs, function(dir) gsub("SAMPLE", dir, souporfiles))
+  ctsv<-read.table(file.path(souporfiles[name], "clusters.tsv"), header = T)
+  rownames(ctsv)<-ctsv$barcode
+  ctsv$barcode %in% colnames(seu) %>% table() 
+  ctsv<-ctsv[colnames(seu),]
+  cs<-as.matrix(ctsv[,colnames(ctsv)[grep("^cluster", colnames(ctsv))]])
+  cs<-as.data.frame(log10(sweep(cs, 2, colMeans(cs), "/")))
+  pc<-stats::princomp(cs)
+  pcv<-as.data.frame(pc$scores)
+  pcv$status<-ctsv$status
+  pcv$assignment<-ctsv$assignment
+  pcv$barcode<-ctsv$barcode
+  ggplot(pcv, aes(x=Comp.1, y=Comp.2, color=assignment))+ 
+    geom_point(size=0.2)#+ scale_color_manual(values=pals::glasbey())
+  Mc_confidence_score <- abs(log10(nrow(pcv[pcv$assignment == 1,]) / nrow(pcv[pcv$assignment == 0,])))
+  tb <- table(pcv$assignment)[which(names(table(pcv$assignment)) %in% c(0,1))]
+  mc <- names(tb)[which.min(tb)]
+  hst <- names(tb)[which.max(tb)]
+  pcv$mc <- ifelse(pcv$assignment == hst, "host", 
+                   ifelse(pcv$assignment == mc, "Mc",
+                          ifelse(pcv$assignment == "0/1", "mixed",
+                                 ifelse(pcv$assignment == "1/0", "mixed", NA))))
+  seu$Mc_souporcell <- "Not_Avail"
+  seu$Mc_souporcell <- factor(seu$Mc_souporcell, levels = c("Not_Avail", "host", "mixed", "Mc"))
+  if (Mc_confidence_score > 1.9) seu@meta.data[pcv$barcode,]$Mc_souporcell <- pcv$mc
+  seu$SOUP<-CreateAssayObject(data = t(as.matrix(cs[,1:2])))
+  DefaultAssay(seu)<-"SOUP"
+  seu$gpca <- CreateDimReducObject(embeddings = as.matrix(pcv[,c(1,2)]), key = "gpca_", assay = "SOUP")
+  DefaultAssay(seu)<-"RNA"
+  return(seu)
+}
+
+se3 <- base::Map(function(seu, name) {seu_souporcell(seu, name, dir.pattern = "^JW")}, se3, names(se3))
+se5 <- base::Map(function(seu, name) {seu_souporcell(seu, name, dir.pattern = "^5JW")}, se5, names(se5))
+
+seu_cellector <- function(seu, name, dir.pattern, data_dir = DATA_DIR) {
+  dirs<-list.files(data_dir)
+  dirs<-dirs[grep(dir.pattern, dirs)]  #3prime captures
+  cellectorroot <- file.path(data_dir, "SAMPLE/cellector") 
+  cellectorfiles<- sapply(dirs, function(dir) gsub("SAMPLE", dir, cellectorroot))
+  ctsv<-read.table(file.path(cellectorfiles[name], "cellector_assignments.tsv"), header = T)
+  rownames(ctsv)<-ctsv$barcode
+  ctsv$barcode %in% colnames(seu) %>% table() 
+  ctsv$anomally_assignment %>% table()
+  ctsv<-ctsv[colnames(seu),]
+  ctsv$anomally_assignment %>% table()
+  seu$Mc_cellector <- NA
+  seu$Mc_cellector <- factor(seu$Mc_cellector, levels = c(0,1))
+  seu@meta.data[ctsv$barcode,]$Mc_cellector <- ctsv$anomally_assignment
+  return(seu)
+}
+
+se3 <- base::Map(function(seu, name) {seu_cellector(seu, name, dir.pattern = "^JW")}, se3, names(se3))
+se5 <- base::Map(function(seu, name) {seu_cellector(seu, name, dir.pattern = "^5JW")}, se5, names(se5))
+```
+
+```{r preprocess_epilepsy_viewmastr, eval=params$rebuild_epilepsy_objects}
+ref <- readRDS(ALLEN_REF) #the augmented version!
+
+ref<-calculate_gene_dispersion(ref)
+plot_gene_dispersion(ref)
+ref<-select_genes(ref, top_n = 10000, logmean_ul = -1, logmean_ll = -8)
+plot_gene_dispersion(ref)
+seu_viewmastr <- function(seu) {
+  DefaultAssay(seu)<-"RNA"
+  seu<-calculate_gene_dispersion(cds= seu)
+  plot_gene_dispersion(seu)
+  seu<-select_genes(seu, top_n = 10000, logmean_ul = -1, logmean_ll = -8)
+  plot_gene_dispersion(seu)
+  vg <- intersect(get_selected_genes(seu), get_selected_genes(ref))
+  seu<-viewmastR::viewmastR(seu, ref, ref_celldata_col = "subclass_label", selected_genes = vg)
+  return(seu)
+}
+se3 <- lapply(se3, seu_viewmastr)
+se5 <- lapply(se5, seu_viewmastr)
+```
+
+```{r preprocess_epilepsy_save_individual_objects, eval=params$rebuild_epilepsy_objects}
+qs2::qs_save(se3, file.path(CDS_DIR, "240822_seuratAggr_3pJWBrain_all.qs2"))
+qs2::qs_save(se5, file.path(CDS_DIR, "240822_seuratAggr_5pJWBrain_all.qs2"))
+
+se3 <- qs2::qs_read(file.path(CDS_DIR, "240822_seuratAggr_3pJWBrain_all.qs2"))
+se5 <- qs2::qs_read(file.path(CDS_DIR, "240822_seuratAggr_5pJWBrain_all.qs2"))
+```
+
+```{r preprocess_epilepsy_merge_harmony, eval=params$rebuild_epilepsy_objects}
+se3_mrg <- merge(
+  x = se3[[1]], y = se3[2:length(se3)], 
+  add.cell.ids = names(se3), merge.dr = TRUE
+)
+se5_mrg <- merge(
+  x = se5[[1]], y = se5[2:length(se5)], 
+  add.cell.ids = names(se5), merge.dr = TRUE
+)
+
+se3_mrg <- seu_clust(se3_mrg)
+gc()
+se5_mrg <- seu_clust(se5_mrg)
+gc()
+se3_mrg$patient <- rownames(se3_mrg@meta.data) %>% strsplit("_") %>% sapply("[[", 1)
+se5_mrg$patient <- rownames(se5_mrg@meta.data) %>% strsplit("_") %>% sapply("[[", 1)
+levels(as.factor(se5_mrg$patient))
+
+se3_mrg <- se3_mrg %>% RunHarmony("patient", plot_convergence = T)
+se5_mrg <- se5_mrg %>% RunHarmony("patient", plot_convergence = T)
+se3_mrg <- se3_mrg %>% 
+    RunUMAP(reduction = "harmony", dims = 1:40) %>% 
+    FindNeighbors(reduction = "harmony", dims = 1:40) %>% 
+    identity()
+se5_mrg <- se5_mrg %>% 
+    RunUMAP(reduction = "harmony", dims = 1:40) %>% 
+    FindNeighbors(reduction = "harmony", dims = 1:40) %>% 
+    identity()
+
+se3_mrg$viewmastR_pred_premerge <- se3_mrg$viewmastR_pred
+se5_mrg$viewmastR_pred_premerge <- se5_mrg$viewmastR_pred
+se3_mrg$viewmastR_pred <- NULL
+se5_mrg$viewmastR_pred <- NULL
+
+se3_mrg[["RNA"]] <- JoinLayers(se3_mrg[["RNA"]])
+se5_mrg[["RNA"]] <- JoinLayers(se5_mrg[["RNA"]])
+
+ref<-calculate_gene_dispersion(ref)
+plot_gene_dispersion(ref)
+ref<-select_genes(ref, top_n = 10000, logmean_ul = -1, logmean_ll = -8)
+plot_gene_dispersion(ref)
+se3_mrg <- seu_viewmastr(se3_mrg)
+se5_mrg <- seu_viewmastr(se5_mrg)
+
+rm(se3, se5)
+```
+
+```{r preprocess_epilepsy_save_merged_objects, eval=params$rebuild_epilepsy_objects}
+qs2::qs_save(se3_mrg, file.path(CDS_DIR, "240824_seuratMerge_3pJWBrain_all.qs2"))
+qs2::qs_save(se5_mrg, file.path(CDS_DIR, "240824_seuratMerge_5pJWBrain_all.qs2"))
+
+se3_mrg <- qs2::qs_read(file.path(CDS_DIR, "240824_seuratMerge_3pJWBrain_all.qs2"))
+se5_mrg <- qs2::qs_read(file.path(CDS_DIR, "240824_seuratMerge_5pJWBrain_all.qs2"))
+
+ref <- readRDS(ALLEN_REF) #the augmented version!
+```
+
+## Healthy-control preprocessing across Herring, Lau, and Feng
+
+The Herring/Lau and Feng study objects were generated from uniformly reprocessed Cell Ranger outputs before entering this R workflow. The retained code standardizes proband identifiers, imports cellector calls, preserves the viewmastR implementation used across cohorts, applies the two-pass doublet filter to the newly added older-brain object, merges the controls, performs Harmony correction, and saves the fully annotated checkpoint.
+
+```{r control_metadata_helpers}
+infer_age_years <- function(patient, birth_ga_weeks = 40) {
+  patient <- as.character(patient)
+  age <- rep(NA_real_, length(patient))
+
+  is_month <- grepl("^\\d+m$", patient)
+  age[is_month] <- as.numeric(sub("m$", "", patient[is_month])) / 12
+
+  is_year <- grepl("^\\d+yo(?:-?[A-Za-z])?$", patient)
+  age[is_year] <- as.numeric(sub("^([0-9]+)yo.*$", "\\1", patient[is_year]))
+
+  is_gestational <- grepl("^ga\\d+$", patient)
+  ga_weeks <- as.numeric(sub("^ga", "", patient[is_gestational]))
+  age[is_gestational] <- (ga_weeks - birth_ga_weeks) / (365.25 / 7)
+  age
+}
+
+harmonize_control_metadata <- function(brain) {
+  patient_chr <- as.character(brain$patient)
+  existing_age <- suppressWarnings(as.numeric(as.character(brain$age)))
+  inferred_age <- infer_age_years(patient_chr)
+  brain$age <- dplyr::coalesce(existing_age, inferred_age)
+  brain$age[patient_chr %in% c("NC17", "Lau-NC17")] <- 78
+
+  bre_id <- dplyr::case_when(
+    patient_chr == "87yo" ~ "Lau-NC11",
+    patient_chr == "90yo" ~ "Lau-NC7",
+    patient_chr == "93yo" ~ "Lau-NC3",
+    grepl("^CT\\d+$", patient_chr) ~ paste0("Feng-", patient_chr),
+    grepl("^NC\\d+$", patient_chr) ~ paste0("Lau-", patient_chr),
+    grepl("^(ga[0-9]+|[0-9]+m|[0-9]+yo)", patient_chr) ~ paste0("Herring-", patient_chr),
+    TRUE ~ patient_chr
+  )
+  bre_id <- sub("-[0-9]+yo$", "", bre_id)
+  age_num <- as.numeric(as.character(brain$age))
+  brain$BRE_id <- dplyr::case_when(
+    grepl("^(Lau|Feng)-", bre_id) & !is.na(age_num) ~
+      paste0(bre_id, "-", as.integer(round(age_num)), "yo"),
+    TRUE ~ bre_id
+  )
+
+  id_levels <- brain[[]] |>
+    dplyr::mutate(BRE_id = brain$BRE_id, age = brain$age) |>
+    dplyr::distinct(BRE_id, age) |>
+    dplyr::arrange(age, BRE_id) |>
+    dplyr::pull(BRE_id)
+  brain$BRE_id <- factor(brain$BRE_id, levels = id_levels)
+
+  brain$specimen <- dplyr::recode(
+    as.character(brain$specimen),
+    "cortex white matter" = "CortexWhiteMatter",
+    "prefrontal cortex" = "Prefrontal"
+  )
+  brain$tissue <- paste0(brain$BRE_id, ".", brain$specimen)
+  brain$study <- dplyr::case_when(
+    grepl("^Herring-", as.character(brain$BRE_id)) ~ "Herring_et_al",
+    grepl("^Lau-", as.character(brain$BRE_id)) ~ "Lau_et_al",
+    grepl("^Feng-", as.character(brain$BRE_id)) ~ "Feng_et_al",
+    TRUE ~ NA_character_
+  )
+  brain$logUMI <- log10(brain$nCount_RNA)
+  brain
+}
+```
+
+```{r preprocess_controls_load_components, eval=params$rebuild_control_object}
+normal <- qs2::qs_read(file.path(ROOT_PUBLIC, "healthydataset_cellector_viewmastR_young_old.qs2"))
+agedbrain <- qs2::qs_read(file.path(ROOT_PUBLIC, "healthyagedbrain_cellector_viewmastR.qs2"))
+
+seu_cb_normal <- scrHLAmatrix:::DNA_Barcode_parts(normal)
+stopifnot(all(rownames(seu_cb_normal) == paste0(
+  seu_cb_normal$prefx,
+  seu_cb_normal$sepr,
+  seu_cb_normal$naked_cb,
+  seu_cb_normal$sufx
+)))
+normal$patient <- seu_cb_normal$prefx
+```
+
+```{r preprocess_controls_assign_cellector, eval=params$rebuild_control_object}
+cellectorroot <- file.path(ROOT_PUBLIC, "cellector_assign")
+cellectorfiles <- list.files(cellectorroot, pattern = "_cellector", full.names = FALSE)
+names(cellectorfiles) <- sub("_cellector.*$", "", cellectorfiles)
+
+ctsv <- lapply(seq_along(cellectorfiles), function(i) {
+  x <- read.table(file.path(cellectorroot, cellectorfiles[i]), header = TRUE)
+  x$barcode <- paste0(names(cellectorfiles)[i], unique(seu_cb_normal$sepr), x$barcode)
+  x$patient <- names(cellectorfiles)[i]
+  x
+}) |>
+  dplyr::bind_rows()
+
+rownames(ctsv) <- ctsv$barcode
+normal$Mc_cellector <- factor(
+  ctsv$anomally_assignment[match(colnames(normal), ctsv$barcode)],
+  levels = c(0, 1)
+)
+```
+
+```{r preprocess_controls_viewmastr, eval=params$rebuild_control_object}
+ref <- readRDS(ALLEN_REF) #the augmented version!
+
+ref<-viewmastR::calculate_gene_dispersion(ref)
+ref<-select_genes(ref, top_n = 10000, logmean_ul = -1, logmean_ll = -8)
+seu_viewmastr <- function(seu) {
+  DefaultAssay(seu)<-"RNA"
+  seu<-viewmastR::calculate_gene_dispersion(cds= seu)
+  seu<-select_genes(seu, top_n = 10000, logmean_ul = -1, logmean_ll = -8)
+  vg <- intersect(get_selected_genes(seu), get_selected_genes(ref))
+  seu<-viewmastR::viewmastR(seu, ref, ref_celldata_col = "subclass_label", selected_genes = vg)
+  return(seu)
+}
+normal <- seu_viewmastr(normal)
+agedbrain<- seu_viewmastr(agedbrain)
+```
+
+```{r preprocess_controls_scrublet, eval=params$rebuild_control_object}
+seu_scrublet_control <- function(seu, thresh = 0.4, split_by = "patient") {
+  seu <- scrubletR::scrublet(seu, split_by = split_by)
+  seu$doublets <- seu$doublet_scores > thresh
+  seu[, seu$doublets %in% FALSE]
+}
+
+agedbrain <- seu_scrublet_control(agedbrain, split_by = "patient")
+agedbrain <- seu_scrublet_control(agedbrain, split_by = "patient")
+```
+
+```{r preprocess_controls_merge_harmony, eval=params$rebuild_control_object}
+rna_features_normal <- rownames(normal[["RNA"]])
+rna_features_aged <- rownames(agedbrain[["RNA"]])
+stopifnot(!anyDuplicated(rna_features_normal), !anyDuplicated(rna_features_aged))
+feature_overlap <- data.frame(
+  normal_features = length(rna_features_normal),
+  aged_features = length(rna_features_aged),
+  shared_features = length(intersect(rna_features_normal, rna_features_aged))
+)
+feature_overlap
+
+brain <- merge(x = normal, y = agedbrain, add.cell.ids = NULL, project = "brain")
+brain[["RNA"]] <- SeuratObject::JoinLayers(brain[["RNA"]])
+brain[["RNA"]]$scale.data <- NULL
+
+brain <- NormalizeData(brain, normalization.method = "LogNormalize", scale.factor = 10000)
+brain <- FindVariableFeatures(brain, selection.method = "vst", nfeatures = 10000)
+brain <- ScaleData(brain)
+brain <- RunPCA(brain, features = VariableFeatures(brain), npcs = 50)
+brain <- FindNeighbors(brain, dims = 1:40)
+brain <- FindClusters(brain, resolution = 0.5)
+brain <- RunUMAP(brain, dims = 1:40)
+
+brain <- RunHarmony(brain, "patient", plot_convergence = TRUE)
+brain <- RunUMAP(brain, reduction = "harmony", dims = 1:40)
+brain <- FindNeighbors(brain, reduction = "harmony", dims = 1:40)
+brain <- harmonize_control_metadata(brain)
+
+qs2::qs_save(agedbrain, file.path(ROOT_PUBLIC, "healthyagedbrain_cellector_viewmastR.qs2"))
+qs2::qs_save(brain, file.path(ROOT_PUBLIC, "healthy_allbrain_mrg_cellector_viewmastR.qs2"))
+```
+
+## Load saved checkpoints and harmonize metadata
+
+These checkpoints are the starting point for all paper-facing analyses. The metadata helper is deliberately rerun-safe. Epilepsy metadata are added through explicit lookup tables to avoid the fragile manual `case_when()` fallbacks in the working notebook.
+
+```{r load_analysis_checkpoints, eval=params$run_downstream_analyses || params$prepare_hla_inputs}
+se3_mrg <- qs2::qs_read(file.path(CDS_DIR, "240824_seuratMerge_3pJWBrain_all.qs2"))
+se5_mrg <- qs2::qs_read(file.path(CDS_DIR, "240824_seuratMerge_5pJWBrain_all.qs2"))
+brain <- qs2::qs_read(file.path(ROOT_PUBLIC, "healthy_allbrain_mrg_cellector_viewmastR.qs2"))
+ref <- readRDS(ALLEN_REF)
+
+map_3prime <- tibble::tribble(
+  ~patient, ~BRE_id, ~sex, ~specimen, ~patient_age,
+  "JW7",   "01_BRE007", "F", "Parietal",    "5yo-BRE007",
+  "JW12",  "02_BRE012", "F", "Hippocampus", "9yo-BRE012",
+  "JW13",  "03_BRE013", "F", "Hippocampus", "6yo-BRE013",
+  "JW14",  "04_BRE014", "M", "Hippocampus", "13yo-BRE014",
+  "JW23",  "05_BRE023", "M", "Hippocampus", "5yo-BRE023",
+  "JW44",  "06_BRE044", "M", "Hippocampus", "9yo-BRE044",
+  "JW44b", "07_BRE044", "M", "Temporal",    "9yo-BRE044",
+  "JW42",  "08_BRE042", "F", "Temporal",    "7yo-BRE042",
+  "JW42b", "09_BRE042", "F", "Frontal",     "7yo-BRE042",
+  "JW17",  "10_BRE017", "F", "Frontal",     "11yo-BRE017",
+  "JW40",  "11_BRE040", "F", "Frontal",     "13yo-BRE040"
+)
+
+map_5prime <- tibble::tribble(
+  ~patient, ~BRE_id, ~sex, ~specimen, ~patient_age,
+  "5JW12", "12_BRE012_5p", "F", "Parietal",    "9yo-BRE012",
+  "5JW23", "13_BRE023_5p", "M", "Hippocampus", "5yo-BRE023",
+  "5JW42", "14_BRE042_5p", "F", "Temporal",    "7yo-BRE042",
+  "5JW51", "15_BRE051_5p", "F", "Hippocampus", "10yo-BRE051"
+)
+
+add_epilepsy_metadata <- function(seu, lookup) {
+  idx <- match(as.character(seu$patient), lookup$patient)
+  if (anyNA(idx)) {
+    stop("Unmapped epilepsy sample IDs: ",
+         paste(unique(as.character(seu$patient)[is.na(idx)]), collapse = ", "))
+  }
+  seu$BRE_id <- factor(lookup$BRE_id[idx], levels = lookup$BRE_id)
+  seu$sex <- lookup$sex[idx]
+  seu$specimen <- lookup$specimen[idx]
+  seu$patient_age <- lookup$patient_age[idx]
+  seu$tissue <- paste0(sub("^...", "", as.character(seu$BRE_id)), ".", seu$specimen)
+  seu$logUMI <- log10(seu$nCount_RNA)
+  seu
+}
+
+se3_mrg <- add_epilepsy_metadata(se3_mrg, map_3prime)
+se5_mrg <- add_epilepsy_metadata(se5_mrg, map_5prime)
+brain <- harmonize_control_metadata(brain)
+
+Idents(se3_mrg) <- "patient"
+Idents(se5_mrg) <- "patient"
+Idents(brain) <- "BRE_id"
+
+names(bmcols) <- sort(unique(as.character(ref$subclass_label)))
+```
+
+# Variant-based identification and genetic characterization (Figure 1)
+
+## Code to create Figure 1A–C: cellector assignments in BRE and control UMAPs
+
+```{r figure_1abc_cellector_umaps, eval=params$run_downstream_analyses}
+fig1A <- DimPlot_scCustom(
+  se3_mrg,
+  group.by = "Mc_cellector",
+  label = FALSE,
+  pt.size = 0.1,
+  order = c("1", "0"),
+  colors_use = pal_cellector,
+  raster = FALSE
+) + thm_embedding
+
+fig1B <- DimPlot_scCustom(
+  se5_mrg,
+  group.by = "Mc_cellector",
+  label = FALSE,
+  pt.size = 0.1,
+  order = c("1", "0"),
+  colors_use = pal_cellector,
+  raster = FALSE
+) + thm_embedding
+
+brain_classified <- brain[, !is.na(brain$Mc_cellector)]
+fig1C <- DimPlot_scCustom(
+  brain_classified,
+  group.by = "Mc_cellector",
+  label = FALSE,
+  pt.size = 0.1,
+  order = c("1", "0"),
+  colors_use = pal_cellector,
+  raster = FALSE
+) + thm_embedding
+
+fig1C_study_inset <- DimPlot_scCustom(
+  brain,
+  group.by = "study",
+  label = FALSE,
+  pt.size = 0.1,
+  colors_use = study_colors,
+  raster = FALSE
+) + thm_embedding
+
+fig1A
+fig1B
+fig1C
+fig1C_study_inset
+```
+
+## Code to create Figure 1D: Mc counts across all 56 captures
+
+```{r figure_1d_mc_counts, eval=params$run_downstream_analyses}
+mc_counts <- dplyr::bind_rows(
+  as.data.frame(table(se3_mrg$Mc_cellector, se3_mrg$tissue)) |>
+    dplyr::rename(Mc_cellector = Var1, sample = Var2, Mc_count = Freq),
+  as.data.frame(table(se5_mrg$Mc_cellector, se5_mrg$tissue)) |>
+    dplyr::rename(Mc_cellector = Var1, sample = Var2, Mc_count = Freq),
+  as.data.frame(table(brain$Mc_cellector, brain$BRE_id)) |>
+    dplyr::rename(Mc_cellector = Var1, sample = Var2, Mc_count = Freq)
+) |>
+  dplyr::filter(Mc_cellector == "0") |>
+  dplyr::arrange(dplyr::desc(Mc_count)) |>
+  dplyr::mutate(sample = factor(sample, levels = sample))
+
+fig1D <- ggplot2::ggplot(mc_counts, ggplot2::aes(x = sample, y = Mc_count)) +
+  ggplot2::geom_col(fill = "red") +
+  ggplot2::labs(x = NULL, y = "Mc count") +
+  ggplot2::theme_classic() +
+  ggplot2::theme(
+    axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5)
+  )
+
+fig1D
+```
+
+## Code to create Figure 1E–F: souporcell concordance and XIST in BRE044
+
+The fixed sample IDs replace the interactive index selection in the working notebook. `JW44` is the BRE044 hippocampal capture and `JW44b` is the BRE044 temporal-lobe capture.
+
+```{r figure_1ef_bre044_souporcell_xist, eval=params$run_downstream_analyses}
+bre044_hippocampus <- subset(se3_mrg, subset = patient == "JW44")
+bre044_temporal <- subset(se3_mrg, subset = patient == "JW44b")
+
+fig1E_hippocampus <- DimPlot_scCustom(
+  bre044_hippocampus,
+  reduction = "gpca",
+  group.by = "Mc_cellector",
+  label = FALSE,
+  pt.size = 0.5,
+  order = c("1", "0"),
+  colors_use = pal_cellector
+) + thm_embedding
+
+fig1E_temporal <- DimPlot_scCustom(
+  bre044_temporal,
+  reduction = "gpca",
+  group.by = "Mc_cellector",
+  label = FALSE,
+  pt.size = 0.5,
+  order = c("1", "0"),
+  colors_use = pal_cellector
+) + thm_embedding
+
+fig1F_hippocampus <- VlnPlot_scCustom(
+  bre044_hippocampus,
+  "XIST",
+  group.by = "Mc_cellector",
+  colors_use = pal_cellector,
+  pt.size = 0.4
+)
+
+fig1F_temporal <- VlnPlot_scCustom(
+  bre044_temporal,
+  "XIST",
+  group.by = "Mc_cellector",
+  colors_use = pal_cellector,
+  pt.size = 0.4
+)
+
+fig1E_hippocampus
+fig1E_temporal
+fig1F_hippocampus
+fig1F_temporal
+```
+
+## Code to create Supplementary Figure S1: variant-locus contributions to cellector assignments
+
+```{r supplementary_figure_s1_locus_contributions, eval=params$run_downstream_analyses}
+cellector_locus_dir <- file.path(ROOT_PUBLIC, "cellector_locus_contributions")
+contribution_files <- list.files(cellector_locus_dir, full.names = TRUE)
+names(contribution_files) <- sub("_iteration.*$", "", basename(contribution_files))
+
+contributions <- lapply(seq_along(contribution_files), function(i) {
+  x <- read.table(contribution_files[i], header = TRUE)
+  x$patient <- names(contribution_files)[i]
+  x$loci_order <- seq_len(nrow(x))
+  x
+})
+
+top_contributions <- lapply(contributions, function(x, n = 20) {
+  x |>
+    dplyr::slice_head(n = n) |>
+    dplyr::mutate(
+      locus = paste0("chr", chrom, ":", pos),
+      locus = factor(locus, levels = locus[order(dplyr::desc(loci_order))])
+    ) |>
+    dplyr::select(
+      patient, locus, minority_af, majority_af,
+      log_likelihood_minority_per_cell, loci_order
+    ) |>
+    tidyr::pivot_longer(
+      cols = c(minority_af, majority_af),
+      names_to = "population",
+      values_to = "af"
+    ) |>
+    dplyr::mutate(
+      population = if_else(population == "minority_af", "Minority", "Majority"),
+      signed_af = if_else(population == "Minority", -af, af)
+    )
+}) |>
+  dplyr::bind_rows()
+
+supfig1 <- ggplot(
+  top_contributions,
+  aes(
+    x = locus,
+    y = signed_af,
+    fill = log_likelihood_minority_per_cell
+  )
+) +
+  geom_col(width = 0.7) +
+  coord_flip() +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  scale_y_continuous(
+    limits = c(-1, 1),
+    breaks = seq(-1, 1, by = 0.5),
+    labels = function(x) abs(x)
+  ) +
+  scale_fill_viridis_c(option = "D") +
+  labs(
+    x = NULL,
+    y = "Alternate-allele frequency (minority left; majority right)",
+    fill = "Normalized log likelihood\nin minority group"
+  ) +
+  facet_wrap(~ patient, scales = "free_y") +
+  theme_classic() +
+  theme(axis.text.y = element_text(size = 8))
+
+supfig1
+```
+
+## Code to create Supplementary Figure S2: HLA transcript detection relative to the global transcriptome
+
+```{r supplementary_figure_s2_hla_expression, eval=params$run_downstream_analyses}
+gene_hla <- grep("^HLA", rownames(se5_mrg), value = TRUE)
+gene_hla <- gene_hla[!grepl("AS1$", gene_hla)]
+
+counts3 <- LayerData(
+  object = se3_mrg,
+  layer = "counts"
+)
+gene_global3 <- data.frame(
+  gene = rownames(counts3),
+  total_counts = Matrix::rowSums(counts3),
+  mean_counts_per_cell = Matrix::rowMeans(counts3),
+  n_cells_detected = Matrix::rowSums(counts3 > 0),
+  pct_cells_detected = 100 * Matrix::rowSums(counts3 > 0) / ncol(counts3)
+) %>% 
+  dplyr::arrange(desc(total_counts)
+  ) %>%
+  dplyr::mutate(
+    rank_total = rank(-total_counts, ties.method = "average"),
+    expr_percentile = 100 * percent_rank(total_counts),
+    rank_percentile = 100 * (1 - (rank_total - 1) / (n() - 1)),
+    global_cpm = 1e6 * total_counts / sum(total_counts),
+    label = if_else(gene %in% gene_hla, gene, NA_character_)
+  ) 
+
+counts5 <- LayerData(
+  object = se5_mrg,
+  layer = "counts"
+)
+gene_global5 <- data.frame(
+  gene = rownames(counts5),
+  total_counts = Matrix::rowSums(counts5),
+  mean_counts_per_cell = Matrix::rowMeans(counts5),
+  n_cells_detected = Matrix::rowSums(counts5 > 0),
+  pct_cells_detected = 100 * Matrix::rowSums(counts5 > 0) / ncol(counts5)
+) %>% 
+  dplyr::arrange(desc(total_counts)
+  ) %>%
+  dplyr::mutate(
+    rank_total = rank(-total_counts, ties.method = "average"),
+    expr_percentile = 100 * percent_rank(total_counts),
+    rank_percentile = 100 * (1 - (rank_total - 1) / (n() - 1)),
+    global_cpm = 1e6 * total_counts / sum(total_counts),
+    label = if_else(gene %in% gene_hla, gene, NA_character_)
+  ) 
+
+countsN <- LayerData(
+  object = brain,
+  layer = "counts"
+)
+gene_globalN <- data.frame(
+  gene = rownames(countsN),
+  total_counts = Matrix::rowSums(countsN),
+  mean_counts_per_cell = Matrix::rowMeans(countsN),
+  n_cells_detected = Matrix::rowSums(countsN > 0),
+  pct_cells_detected = 100 * Matrix::rowSums(countsN > 0) / ncol(countsN)
+) %>% 
+  dplyr::arrange(desc(total_counts)
+  ) %>%
+  dplyr::mutate(
+    rank_total = rank(-total_counts, ties.method = "average"),
+    expr_percentile = 100 * percent_rank(total_counts),
+    rank_percentile = 100 * (1 - (rank_total - 1) / (n() - 1)),
+    global_cpm = 1e6 * total_counts / sum(total_counts),
+    label = if_else(gene %in% gene_hla, gene, NA_character_)
+  ) 
+
+bmmc <-readRDS(BMMC_REFERENCE_RDS)
+countsBM <- LayerData(
+  object = bmmc,
+  assay = "RNA",
+  layer = "counts"
+)
+gene_globalBM <- data.frame(
+  gene = rownames(countsBM),
+  total_counts = Matrix::rowSums(countsBM),
+  mean_counts_per_cell = Matrix::rowMeans(countsBM),
+  n_cells_detected = Matrix::rowSums(countsBM > 0),
+  pct_cells_detected = 100 * Matrix::rowSums(countsBM > 0) / ncol(countsBM)
+) %>% 
+  dplyr::arrange(desc(total_counts)
+  ) %>%
+  dplyr::mutate(
+    rank_total = rank(-total_counts, ties.method = "average"),
+    expr_percentile = 100 * percent_rank(total_counts),
+    rank_percentile = 100 * (1 - (rank_total - 1) / (n() - 1)),
+    global_cpm = 1e6 * total_counts / sum(total_counts),
+    label = if_else(gene %in% gene_hla, gene, NA_character_)
+  ) 
+
+## Put all 4 processed datasets into one named list
+gene_global_list <- list(
+  "BRE 3' nuclei captures" = gene_global3,
+  "BRE 5' nuclei captures" = gene_global5,
+  "Downloaded nuclei healthy cohorts" = gene_globalN,
+  "Downloaded 5' single cell on BMMC" = gene_globalBM
+)
+
+## Summary statistics for all 4 datasets
+
+gene_set_summary <- purrr::imap_dfr(
+  gene_global_list,
+  ~ .x |>
+    dplyr::filter(gene %in% gene_hla) |>
+    dplyr::summarise(
+      dataset = .y,
+      n_genes_found = dplyr::n(),
+      median_global_cpm = median(global_cpm),
+      mean_global_cpm = mean(global_cpm),
+      median_rank_percentile = median(rank_percentile),
+      mean_rank_percentile = mean(rank_percentile),
+      median_pct_cells_detected = median(pct_cells_detected),
+      mean_pct_cells_detected = mean(pct_cells_detected)
+    )
+)
+
+gene_set_summary
+
+## Plotting function
+
+plot_hla_expression <- function(dat, dataset_name) {
+  dat |>
+    dplyr::mutate(
+      is_target = gene %in% gene_hla
+    ) |>
+    ggplot2::ggplot(
+      ggplot2::aes(
+        x = pct_cells_detected,
+        y = global_cpm
+      )
+    ) +
+    ggplot2::geom_point(
+      alpha = 0.15,
+      size = 0.5
+    ) +
+    ggplot2::geom_point(
+      data = \(x) dplyr::filter(x, is_target),
+      size = 1.5,
+      color = "red"
+    ) +
+    ggrepel::geom_text_repel(
+      data = \(x) dplyr::filter(x, is_target),
+      ggplot2::aes(label = gene),
+      max.overlaps = 50,
+      size = 3,
+      color = "red"
+    ) +
+    ggplot2::scale_y_log10() +
+    ggplot2::theme_classic() +
+    ggplot2::labs(
+      x = "% cells detected",
+      y = "Global CPM, log10 scale",
+      title = dataset_name
+    )
+}
+
+## Generate all 4 plots
+
+hla_plots <- purrr::imap(gene_global_list, plot_hla_expression)
+
+# Combine into a figure
+combined_hla_plot <- patchwork::wrap_plots(
+  hla_plots,
+  ncol = 1
+) +
+  patchwork::plot_annotation(title = "Expression strength of HLA genes vs global transcriptome")
+
+combined_hla_plot
+
+ggplot2::ggsave(
+  filename = file.path(FIG_DIR, "global_expr_strength_HLA_all_datasets.pdf"),
+  plot = combined_hla_plot,
+  width = 8.5,
+  height = 11,
+  units = "in"
+)
+
+rm(counts3, counts5, countsN, countsBM, bmmc)
+gc()
+```
+
+## HLA read-backed phasing inputs and cohort workflow
+
+This final HLA workflow replaces the obsolete scrHLAtag sections in the older notebook. It first exports cellector-classified barcode lists and a BAM manifest. Host and Mc BAMs are then split by their `CB` tags on the cluster. The full-cohort phasing array writes one RDS object and one summary TSV per proband. The external split and array scripts are retained at their original project paths; their commands are shown below but are never run during knitting.
+
+```{r hla_load_component_objects, eval=params$prepare_hla_inputs}
+normal <- qs2::qs_read(file.path(ROOT_PUBLIC, "healthydataset_cellector_viewmastR_young_old.qs2"))
+agedbrain <- qs2::qs_read(file.path(ROOT_PUBLIC, "healthyagedbrain_cellector_viewmastR.qs2"))
+normal_barcode_parts <- scrHLAmatrix:::DNA_Barcode_parts(normal)
+normal$patient <- normal_barcode_parts$prefx
+```
+
+```{r hla_build_manifest_and_barcodes, eval=params$prepare_hla_inputs}
+## ============================================================
+## Build Mc-positive sample manifest and export barcode lists
+## ============================================================
+
+objs <- list(
+  se3_mrg   = se3_mrg,
+  se5_mrg   = se5_mrg,
+  normal    = normal,
+  agedbrain = agedbrain
+)
+
+## ------------------------------------------------------------
+## Paths
+## ------------------------------------------------------------
+
+cr_root <- paste0(
+  "/fh/fast/nelson_l/Brain_SeqData/",
+  "_CellRanger_Souporcell_OUTS"
+)
+
+other_bam_root <- paste0(
+  "/fh/fast/nelson_l/Brain_SeqData/",
+  "Weinstein_Nelson_BrainMMc/",
+  "Hum_Prefrontal_gest_adult_cellector/",
+  "bam_files"
+)
+
+split_root <- paste0(
+  "/fh/fast/nelson_l/Brain_SeqData/",
+  "Weinstein_Nelson_BrainMMc/",
+  "Hum_Prefrontal_gest_adult_cellector/",
+  "split_bams"
+)
+
+dir.create(split_root, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(split_root, "logs"), recursive = TRUE, showWarnings = FALSE)
+
+## ------------------------------------------------------------
+## Helper: convert Seurat sample ID to BAM-file ID
+##
+## Examples:
+##   1yo-a -> 1yoa
+##   87yo  -> NC11
+##   90yo  -> NC7
+##   93yo  -> NC3
+## ------------------------------------------------------------
+
+make_xref <- function(x) {
+  y <- as.character(x)
+  y[y == "87yo"] <- "NC11"
+  y[y == "90yo"] <- "NC7"
+  y[y == "93yo"] <- "NC3"
+  gsub("-", "", y, fixed = TRUE)
+}
+
+## ------------------------------------------------------------
+## Build sample table from the four Seurat objects
+## ------------------------------------------------------------
+
+ids <- do.call(
+  rbind,
+  lapply(names(objs), function(obj_name) {
+    md <- objs[[obj_name]][[]]
+    if (!"patient" %in% colnames(md)) stop("Object ", obj_name, " does not contain metadata column 'patient'.")
+    if (!"Mc_cellector" %in% colnames(md)) stop("Object ", obj_name, " does not contain metadata column 'Mc_cellector'.")
+    data.frame(
+      ids = unique(as.character(md$patient)),
+      obj = obj_name,
+      stringsAsFactors = FALSE
+    )
+  })
+)
+rownames(ids) <- NULL
+ids$xref <- make_xref(ids$ids)
+
+## ------------------------------------------------------------
+## Count Mc and host cells per sample
+##
+## Using character comparison makes this safe for:
+##   numeric 0/1
+##   character "0"/"1"
+##   factor 0/1
+## ------------------------------------------------------------
+
+sample_counts <- lapply(seq_len(nrow(ids)), function(i) {
+  obj_name  <- ids$obj[i]
+  sample_id <- ids$ids[i]
+  md <- objs[[obj_name]][[]]
+  idx <- as.character(md$patient) == sample_id
+  lab <- as.character(md$Mc_cellector[idx])
+  data.frame(
+    n_Mc_cells   = sum(lab == "0", na.rm = TRUE),
+    n_host_cells = sum(lab == "1", na.rm = TRUE),
+    n_NA_cells   = sum(is.na(lab)),
+    n_other      = sum(!is.na(lab) & !(lab %in% c("0", "1"))),
+    stringsAsFactors = FALSE
+  )
+}); sample_counts <- do.call(rbind, sample_counts)
+
+ids <- cbind(ids, sample_counts)
+
+## Mc-positive = at least one minority/Mc cell
+ids$Mc_positive <- ids$n_Mc_cells > 0
+
+## ------------------------------------------------------------
+## Show positive samples
+## ------------------------------------------------------------
+
+ids_positive <- ids[ids$Mc_positive, , drop = FALSE]
+
+print(
+  ids_positive[ , c("ids", "obj", "xref", "n_Mc_cells", "n_host_cells", "n_NA_cells", "n_other"), drop = FALSE],
+  row.names = FALSE
+)
+
+## ------------------------------------------------------------
+## Discover recursively stored normal / agedbrain BAMs
+##
+## This handles:
+##   Feng_et_al/
+##   Herring_et_al/
+##   Lau_et_al/
+##   etc.
+## ------------------------------------------------------------
+
+other_bams <- list.files(
+  path = other_bam_root,
+  pattern = "_possorted_genome_bam\\.bam$",
+  recursive = TRUE,
+  full.names = TRUE
+)
+
+## ------------------------------------------------------------
+## Resolve BAM path for one sample
+## ------------------------------------------------------------
+
+resolve_bam <- function(sample_id, obj_name, xref) {
+  ## se3_mrg / se5_mrg
+  if (obj_name %in% c("se3_mrg", "se5_mrg")) {
+    expected <- file.path(
+      cr_root, sample_id, "outs", "per_sample_outs",
+      sample_id, "count", "sample_alignments.bam"
+    )
+    if (file.exists(expected)) {
+      return(expected)
+    }
+    ## Fallback recursive search under sample directory
+    sample_root <- file.path(cr_root, sample_id)
+    if (dir.exists(sample_root)) {
+      hits <- list.files(
+        path = sample_root,
+        pattern = "^sample_alignments\\.bam$",
+        recursive = TRUE,
+        full.names = TRUE
+      )
+      if (length(hits) == 1L) {
+        return(hits)
+      }
+      if (length(hits) > 1L) {
+        stop(
+          "Multiple sample_alignments.bam files found for ",
+          sample_id, ":\n",
+          paste(hits, collapse = "\n")
+        )
+      }
+    }
+    return(NA_character_)
+  }
+  ## normal / agedbrain
+  expected_basename <- paste0(xref, "_possorted_genome_bam.bam")
+  hits <- other_bams[basename(other_bams) == expected_basename]
+  if (length(hits) == 1L) {
+    return(hits)
+  }
+  if (length(hits) > 1L) {
+    stop("Multiple BAMs found for xref '", xref, "':\n", paste(hits, collapse = "\n"))
+  }
+  NA_character_
+}
+
+## ------------------------------------------------------------
+## Resolve BAMs for Mc-positive samples
+## ------------------------------------------------------------
+
+ids_positive$bam <- vapply(
+  seq_len(nrow(ids_positive)),
+  function(i) {
+    resolve_bam(
+      sample_id = ids_positive$ids[i],
+      obj_name  = ids_positive$obj[i],
+      xref      = ids_positive$xref[i]
+    )
+  },
+  character(1)
+)
+
+## ------------------------------------------------------------
+## Stop immediately if any positive sample BAM cannot be found
+## ------------------------------------------------------------
+
+missing_bam <- is.na(ids_positive$bam) | !file.exists(ids_positive$bam)
+if (any(missing_bam)) {
+  cat("\nCould not resolve BAM files for:\n\n")
+  print(
+    ids_positive[missing_bam, c("ids", "obj", "xref", "bam"), drop = FALSE],
+    row.names = FALSE
+  )
+  stop("\nFix missing BAM mappings before continuing.")
+}
+
+## ------------------------------------------------------------
+## Export barcode files for each positive sample
+## ------------------------------------------------------------
+
+manifest_rows <- vector(
+  mode = "list",
+  length = nrow(ids_positive)
+)
+
+for (i in seq_len(nrow(ids_positive))) {
+  obj_name  <- ids_positive$obj[i]
+  sample_id <- ids_positive$ids[i]
+  xref      <- ids_positive$xref[i]
+  bam       <- ids_positive$bam[i]
+  md <- objs[[obj_name]][[]]
+  ## Cells belonging to this sample
+  idx <- as.character(md$patient) == sample_id
+  sample_md <- md[idx, , drop = FALSE]
+  cell_names <- rownames(sample_md)
+  labels <- as.character(sample_md$Mc_cellector)
+  ## Recover BAM-compatible CB tags
+  cb_parts <- scrHLAmatrix:::DNA_Barcode_parts(cell_names)
+  cb <- paste0(
+    cb_parts$naked_cb,
+    cb_parts$sufx
+  )
+  ## Keep only explicit cellector assignments
+  mc_cb <- sort(unique(cb[labels == "0"]))
+  host_cb <- sort(unique(cb[labels == "1"]))
+  ## Safety check: no barcode should belong to both groups
+  overlap <- intersect(mc_cb, host_cb)
+  if (length(overlap) > 0L) {
+    stop(
+      "\nSample ", sample_id,
+      " has ", length(overlap),
+      " barcode(s) assigned to both Mc and host.\n",
+      "Examples:\n",
+      paste(utils::head(overlap, 10), collapse = "\n")
+    )
+  }
+  ## This union defines the only cells entering the BAM split
+  all_cb <- sort(unique(c(mc_cb, host_cb)))
+  ## Sample-specific output directory
+  sample_dir <- file.path(split_root, xref)
+  dir.create(
+    sample_dir,
+    recursive = TRUE,
+    showWarnings = FALSE
+  )
+  ## Barcode files
+  mc_txt <- file.path(sample_dir, paste0(xref, "_Mc_barcodes.txt"))
+  host_txt <- file.path(sample_dir, paste0(xref, "_host_barcodes.txt"))
+  all_txt <- file.path(sample_dir, paste0(xref, "_all_classified_barcodes.txt"))
+  writeLines(mc_cb, mc_txt)
+  writeLines(host_cb, host_txt)
+  writeLines(all_cb, all_txt)
+  ## Future BAM outputs
+  mc_bam <- file.path(sample_dir, paste0(xref, "_Mc.bam"))
+  host_bam <- file.path(sample_dir, paste0(xref, "_host.bam"))
+  manifest_rows[[i]] <- data.frame(
+    obj = obj_name,
+    sample_id = sample_id,
+    xref = xref,
+    n_Mc_cells = length(mc_cb),
+    n_host_cells = length(host_cb),
+    bam = bam,
+    Mc_barcodes = mc_txt,
+    host_barcodes = host_txt,
+    all_barcodes = all_txt,
+    Mc_bam = mc_bam,
+    host_bam = host_bam,
+    stringsAsFactors = FALSE
+  )
+}
+
+## ------------------------------------------------------------
+## Final manifest
+## ------------------------------------------------------------
+
+manifest <- do.call(rbind, manifest_rows)
+manifest_file <- file.path(
+  split_root,
+  "Mc_positive_samples_manifest.tsv"
+)
+utils::write.table(
+  manifest,
+  file = manifest_file,
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE
+)
+cat("\nManifest written to:\n", manifest_file, "\n\n", sep = "")
+
+print(
+  manifest[ , c("sample_id", "xref", "obj", "n_Mc_cells", "n_host_cells", "bam"), drop = FALSE],
+  row.names = FALSE
+)
+```
+
+```{bash hla_split_bams_cluster_step, eval=FALSE}
+MANIFEST="/fh/fast/nelson_l/Brain_SeqData/Weinstein_Nelson_BrainMMc/Hum_Prefrontal_gest_adult_cellector/split_bams/Mc_positive_samples_manifest.tsv"
+N=$(( $(wc -l < "$MANIFEST") - 1 ))
+sbatch --array=1-"${N}"%4 /fh/fast/nelson_l/Brain_SeqData/Weinstein_Nelson_BrainMMc/Hum_Prefrontal_gest_adult_cellector/split_bams/split_mc_bams.sbatch
+```
+
+```{r hla_phasing_dependencies, eval=params$prepare_hla_inputs || params$run_hla_example}
+hla_packages <- c(
+  "Rsamtools", "rtracklayer", "GenomicRanges", "IRanges",
+  "GenomeInfoDb", "S4Vectors", "GenomicAlignments"
+)
+missing_hla_packages <- hla_packages[
+  !vapply(hla_packages, requireNamespace, logical(1), quietly = TRUE)
+]
+if (length(missing_hla_packages)) {
+  stop("Install HLA workflow dependencies: ",
+       paste(missing_hla_packages, collapse = ", "))
+}
+```
+
+```{r hla_phase_haplotypes_function}
+#### a function to phase HLA reads in short reads, agnostic of HLA-type ####
+
+phase_hla_haplotypes <- function(
+  genes = NULL, ann, bam_host, bam_mc, hla_gene_map = NULL,
+  window_size = 300L, step_size = 150L, exonic_only = FALSE,
+  min_host_reads = 5L, min_Mc_reads = 1L, top_n = 10L,
+  host_k_max = 6L, Mc_k_max = 6L,     # max number of haplotypes to try
+  host_min_cov = 5L, Mc_min_cov = 2L, # for informative positions, a pos must be covered by at least this many reads
+  host_min_maf = 0, Mc_min_maf = 0,   # minor AF thershold for choosing informative pos
+  min_overlap = 5L,  #min number of informative SNPs a read must overlap to be used
+  n_start = 30L,     #random restarts for clustering (different initial seed reads), higher=more stable but slower
+  max_iter = 50L,
+  host_min_reads_frac = 0.10, Mc_min_reads_frac = 0.10, # Remove haplotypes with support below that threshold 
+  host_top_n = 2L, Mc_top_n = 2L,
+  require_clean_comparison = FALSE, verbose = TRUE
+) {
+  #### Setup and small utilities ####
+  start_time <- Sys.time()
+  req <- c("data.table","Rsamtools","GenomicRanges","IRanges","GenomeInfoDb","S4Vectors","GenomicAlignments")
+  miss <- req[!vapply(req, requireNamespace, logical(1), quietly = TRUE)]
+  if (length(miss)) stop("Missing packages: ", paste(miss, collapse = ", "))
+  if (is.null(hla_gene_map)) {
+    hla_gene_map <- c(
+      HFE="HFE", F="HLA-F", G="HLA-G", H="HLA-H", A="HLA-A", Y="HLA-Y", E="HLA-E", C="HLA-C", B="HLA-B",
+      MICA="MICA", MICB="MICB", DRA="HLA-DRA", DRB9="HLA-DRB9", DRB3="HLA-DRB3", DRB4="HLA-DRB4",
+      DRB5="HLA-DRB5", DRB1="HLA-DRB1", DQA1="HLA-DQA1", DQB1="HLA-DQB1", DQA2="HLA-DQA2",
+      DQB2="HLA-DQB2", DOB="HLA-DOB", TAP2="TAP2", TAP1="TAP1", Z="HLA-Z", DMB="HLA-DMB",
+      DMA="HLA-DMA", DOA="HLA-DOA", DPA1="HLA-DPA1", DPB1="HLA-DPB1", DPA2="HLA-DPA2", DPB2="HLA-DPB2"
+    )
+  }
+  if (is.null(genes)) genes <- names(hla_gene_map)
+  msg <- function(...) if (isTRUE(verbose)) message(...)
+  `%||%` <- function(a, b) if (is.null(a)) b else a
+  # to create a correctly structured empty read/base table
+  empty_long <- function() data.table::data.table(read_id = character(), pos = numeric(), base = character())
+  # Create a correctly structured empty haplotype-comparison table
+  empty_cmp <- function() data.table::data.table(
+    Mc_hap=character(),
+    host_hap=character(),
+    n_shared_sites=integer(),
+    n_mismatch=integer(),
+    mismatch_rate=numeric()
+  )
+  # Harmonize chromosome names such as "6" versus "chr6"
+  pick_chr_style <- function(chr, seqlevs) {if (chr %in% seqlevs) return(chr)
+    if (paste0("chr", chr) %in% seqlevs) return(paste0("chr", chr))
+    chr2 <- sub("^chr", "", chr)
+    if (chr2 %in% seqlevs) return(chr2)
+    chr}
+  #### Transcript scanning and BAM extraction ####
+  #Divide a transcript’s genomic span into overlapping windows, including a final window covering the transcript end
+  make_sliding_windows <- function(span_start, span_end, window_size = 300L, step_size = 150L) {
+    span_start <- as.integer(span_start)
+    span_end <- as.integer(span_end)
+    window_size <- as.integer(window_size)
+    step_size <- as.integer(step_size)
+    if (span_end < span_start) stop("span_end must be >= span_start.")
+    if (window_size < 1L) stop("window_size must be >= 1.")
+    if (step_size < 1L) stop("step_size must be >= 1.")
+    if ((span_end - span_start + 1L) <= window_size) {
+      return(data.table::data.table(window_id=1L, start=span_start, end=span_end))
+    }
+    last_full_start <- span_end - window_size + 1L
+    starts <- seq.int(span_start, last_full_start, by = step_size)
+    if (utils::tail(starts, 1L) != last_full_start) starts <- c(starts, last_full_start)
+    starts <- sort(unique(starts))
+    data.table::data.table(window_id=seq_along(starts), start=starts, end=pmin(starts + window_size - 1L, span_end))
+  }
+  # Optionally remove aligned bases that fall outside the chosen transcript’s exons:
+  filter_long_to_exons <- function(long_df, chr, exons_gr) {
+    if (!nrow(long_df)) return(long_df)
+    qgr <- GenomicRanges::GRanges(seqnames = chr, ranges = IRanges::IRanges(floor(long_df$pos), floor(long_df$pos)))
+    long_df[GenomicRanges::countOverlaps(qgr, exons_gr) > 0, , drop = FALSE]
+  }
+  # Convert one-base-per-row data into a read-by-genomic-position sequence matrix:
+  long_to_wide <- function(long_df) {
+    if (!nrow(long_df)) return(data.frame())
+    reads <- unique(long_df$read_id)
+    pos <- sort(unique(long_df$pos))
+    pos_lab <- ifelse(
+      abs(pos - round(pos)) < 1e-9,
+      as.character(as.integer(pos)),
+      sprintf("%d.%03d", floor(pos), round((pos - floor(pos)) * 1000))
+    )
+    m <- matrix(NA_character_, nrow=length(reads), ncol=length(pos), dimnames=list(reads, pos_lab))
+    m[cbind(match(long_df$read_id, reads), match(long_df$pos, pos))] <- long_df$base
+    as.data.frame(m, stringsAsFactors = FALSE)
+  }
+  # Parse BAM alignments and CIGAR strings into aligned bases, deletions, and optionally insertions at ref coordinates
+  bam_to_long_bases <- function(bam, param, win_start, win_end, include_insertions = TRUE, deletion_char = "-") {
+    sb <- Rsamtools::scanBam(bam, param = param)[[1]]
+    n <- length(sb$qname)
+    if (!n) return(empty_long())
+    out <- vector("list", n)
+    for (i in seq_len(n)) {
+      qname <- sb$qname[i]
+      ref0 <- sb$pos[i]
+      cigar <- sb$cigar[i]
+      if (is.na(ref0) || is.na(cigar) || cigar == "*" || is.na(sb$seq[i])) next
+      read_bases <- strsplit(as.character(sb$seq[i]), "", fixed = TRUE)[[1]]
+      ops <- GenomicAlignments::explodeCigarOps(cigar)[[1]]
+      lens <- GenomicAlignments::explodeCigarOpLengths(cigar)[[1]]
+      ref <- as.integer(ref0)
+      q <- 1L
+      pos_vec <- numeric(0)
+      base_vec <- character(0)
+      for (j in seq_along(ops)) {
+        op <- ops[j]
+        L <- lens[j]
+        if (!L) next
+        if (op %in% c("M","=","X")) {rp <- ref + seq_len(L) - 1L
+        qp <- q + seq_len(L) - 1L
+        pos_vec <- c(pos_vec, rp)
+        base_vec <- c(base_vec, read_bases[qp])
+        ref <- ref + L
+        q <- q + L
+        } else if (op == "I") {if (include_insertions) {anchor <- ref - 1L
+        pos_vec <- c(pos_vec, anchor + seq_len(L) / 1000)
+        base_vec <- c(base_vec, read_bases[q + seq_len(L) - 1L])}
+          q <- q + L
+        } else if (op == "D") {rp <- ref + seq_len(L) - 1L
+        pos_vec <- c(pos_vec, rp)
+        base_vec <- c(base_vec, rep(deletion_char, L))
+        ref <- ref + L
+        } else if (op == "N") ref <- ref + L else if (op == "S") q <- q + L
+      }
+      keep <- floor(pos_vec) >= win_start & floor(pos_vec) <= win_end
+      if (any(keep)) out[[i]] <- data.table::data.table(read_id=qname, pos=pos_vec[keep], base=base_vec[keep])
+    }
+    out <- out[!vapply(out, is.null, logical(1))]
+    if (!length(out)) empty_long() else data.table::rbindlist(out)
+  }
+  # Choose highest-priority transcript using MANE, canonical, protein-coding, APPRIS, basic, and exon-length criteria
+  pick_best_transcript_for_gene <- function(ann, gene_name) {
+    ex <- ann[ann$type == "exon" & ann$gene_name == gene_name]
+    if (!length(ex)) stop("No exons found for gene: ", gene_name)
+    if (!"transcript_id" %in% names(S4Vectors::mcols(ex))) stop("No transcript_id field for gene: ", gene_name)
+    tx <- ann[ann$type == "transcript" & ann$gene_name == gene_name]
+    tags_to_chr <- function(z) {if (!length(z)) return(character(0))
+      if (inherits(z, "CharacterList")) return(as.character(unlist(z)))
+      as.character(z[!is.na(z)])}
+    tx_ids <- unique(ex$transcript_id)
+    score_tbl <- do.call(rbind, lapply(tx_ids, function(tid) {
+      exi <- ex[ex$transcript_id == tid]
+      txi <- tx[tx$transcript_id == tid]
+      tags <- if (length(txi)) tags_to_chr(txi$tag) else tags_to_chr(exi$tag)
+      ttype <- if (length(txi) && "transcript_type" %in% names(S4Vectors::mcols(txi))) {
+        txi$transcript_type[1]
+      } else if ("transcript_type" %in% names(S4Vectors::mcols(exi))) {
+        exi$transcript_type[1]
+      } else NA_character_
+      mane <- any(tags == "MANE_Select")
+      canonical <- any(tags == "Ensembl_canonical")
+      appris <- any(startsWith(tags, "appris_principal"))
+      basic <- any(tags == "basic")
+      protcod <- identical(ttype, "protein_coding")
+      exlen <- sum(IRanges::width(GenomicRanges::reduce(exi)))
+      data.frame(
+        transcript_id=tid,
+        score=1e6*mane + 1e5*canonical + 1e4*protcod + 1e3*appris + 1e2*basic + exlen,
+        mane=mane,
+        canonical=canonical,
+        protcod=protcod,
+        appris=appris,
+        basic=basic,
+        exon_len=exlen,
+        stringsAsFactors=FALSE
+      )
+    }))
+    best_id <- score_tbl$transcript_id[which.max(score_tbl$score)]
+    best_ex <- ex[ex$transcript_id == best_id]
+    list(gene_name=gene_name, transcript_id=best_id, strand=unique(as.character(GenomicRanges::strand(best_ex))),
+         exons=GenomicRanges::reduce(best_ex), scores=score_tbl)
+  }
+  # Extract all aligned bases across the selected transcript’s full genomic span from one BAM:
+  extract_gene_span_long <- function(bam, tx_exons, exonic_only = FALSE) {
+    if (!length(tx_exons)) stop("tx_exons is empty.")
+    bam_targets <- names(Rsamtools::scanBamHeader(bam)[[1]]$targets)
+    chr0 <- as.character(GenomicRanges::seqnames(tx_exons)[1])
+    chr_bam <- pick_chr_style(chr0, bam_targets)
+    if (!chr_bam %in% bam_targets) stop("Chromosome '", chr_bam, "' not found in BAM header.")
+    tx_exons_bam <- tx_exons
+    if (!identical(chr0, chr_bam)) {
+      tx_exons_bam <- GenomeInfoDb::renameSeqlevels(tx_exons_bam, stats::setNames(chr_bam, chr0))
+    }
+    span_start <- min(GenomicRanges::start(tx_exons_bam))
+    span_end <- max(GenomicRanges::end(tx_exons_bam))
+    query_gr <- GenomicRanges::GRanges(seqnames=chr_bam, ranges=IRanges::IRanges(start=span_start, end=span_end))
+    flag <- Rsamtools::scanBamFlag(isUnmappedQuery=FALSE, isSecondaryAlignment=FALSE, isSupplementaryAlignment=FALSE)
+    param <- Rsamtools::ScanBamParam(which=query_gr, what=c("qname","pos","strand","seq","cigar","flag"), flag=flag)
+    long <- bam_to_long_bases(bam=bam, param=param, win_start=span_start, win_end=span_end, include_insertions=TRUE)
+    if (isTRUE(exonic_only) && nrow(long)) long <- filter_long_to_exons(long_df=long, chr=chr_bam, exons_gr=tx_exons_bam)
+    list(long=long, chr=chr_bam, span_start=span_start, span_end=span_end)
+  }
+  # Subset the extracted bases to one window and creates its read-by-position matrix
+  long_to_window_matrix <- function(long_df, win_start, win_end) {
+    if (!nrow(long_df)) return(data.frame())
+    x <- long_df[floor(long_df$pos) >= win_start & floor(long_df$pos) <= win_end, , drop=FALSE]
+    if (!nrow(x)) data.frame() else long_to_wide(x)
+  }
+  # Extract host and Mc reads once, evaluate every sliding window, record read/base coverage for each window
+  scan_one_hla_gene <- function(gene_short) {
+    gene_name <- unname(hla_gene_map[gene_short])
+    if (is.na(gene_name)) stop("No gene mapping for: ", gene_short)
+    msg("\n============================================================\n",
+        gene_short, " / ", gene_name,
+        "\n============================================================")
+    tx <- pick_best_transcript_for_gene(ann=ann, gene_name=gene_name)
+    msg("Transcript : ", tx$transcript_id)
+    msg("Strand     : ", tx$strand)
+    msg("Extracting full host transcript span ...")
+    host_span <- extract_gene_span_long(bam=bam_host, tx_exons=tx$exons, exonic_only=exonic_only)
+    msg("Extracting full Mc transcript span ...")
+    Mc_span <- extract_gene_span_long(bam=bam_mc, tx_exons=tx$exons, exonic_only=exonic_only)
+    span_start <- host_span$span_start
+    span_end <- host_span$span_end
+    msg("Transcript span : ", span_start, "-", span_end)
+    msg("Host reads      : ", data.table::uniqueN(host_span$long$read_id))
+    msg("Mc reads        : ", data.table::uniqueN(Mc_span$long$read_id))
+    windows <- make_sliding_windows(span_start, span_end, window_size, step_size)
+    windows[, `:=`(gene_short=gene_short, gene_name=gene_name)]
+    window_summary <- data.table::rbindlist(lapply(seq_len(nrow(windows)), function(i) {
+      ws <- windows$start[i]
+      we <- windows$end[i]
+      hk <- floor(host_span$long$pos) >= ws & floor(host_span$long$pos) <= we
+      mk <- floor(Mc_span$long$pos) >= ws & floor(Mc_span$long$pos) <= we
+      data.table::data.table(window_id=windows$window_id[i], start=ws, end=we,
+                             host_reads=data.table::uniqueN(host_span$long$read_id[hk]),
+                             Mc_reads=data.table::uniqueN(Mc_span$long$read_id[mk]),
+                             host_base_observations=sum(hk), Mc_base_observations=sum(mk))
+    }))
+    window_summary[, `:=`(gene_short=gene_short, gene_name=gene_name)]
+    list(
+      gene_short=gene_short, gene_name=gene_name, transcript_id=tx$transcript_id,
+      strand=tx$strand, tx_exons=tx$exons,
+      span_start=span_start, span_end=span_end, host_long=host_span$long,
+      Mc_long=Mc_span$long, windows=windows,
+      window_summary=window_summary, status="scanned"
+    )
+  }
+  #### Informative-position selection and haplotype inference ####
+  # Retain positions meeting minimum coverage and minor-allele-frequency thresholds
+  pick_informative_sites <- function(df, min_cov = 50, min_maf = 0.05, ignore_deletions = TRUE) {
+    keep_base <- function(x) {ok <- !is.na(x)
+    if (ignore_deletions) ok <- ok & x != "-"
+    x[ok]}
+    cov <- apply(df, 2, function(col) length(keep_base(col)))
+    maf <- apply(df, 2, function(col) {x <- keep_base(col)
+    if (length(x) < 2) return(NA_real_)
+    tab <- sort(table(x), decreasing=TRUE)
+    if (length(tab) < 2) return(0)
+    as.numeric(tab[2] / sum(tab))})
+    list(pos=colnames(df)[cov >= min_cov & !is.na(maf) & maf >= min_maf], cov=cov, maf=maf)
+  }
+  # Return the most common nonmissing base at one position within a read cluster.
+  mode_base <- function(x) {x <- x[!is.na(x) & x != "-"]
+  if (!length(x)) NA_character_ else names(which.max(table(x)))}
+  read_vs_hap <- function(r, h, min_overlap = 10L) {
+    ok <- !is.na(r) & !is.na(h) & r != "-" & h != "-"
+    n <- sum(ok)
+    if (n < min_overlap) c(rate=NA_real_, n=n) else c(rate=sum(r[ok] != h[ok]) / n, n=n)
+  }
+  # Iteratively assign reads to haplotypes, update each haplotype by base-wise modes, keep the best random initialization
+  kmodes_hap <- function(df_snps, k = 2L, n_start = 20L, max_iter = 50L, min_overlap = 5L, seed = 1L) {
+    set.seed(seed)
+    X <- as.matrix(df_snps)
+    n <- nrow(X)
+    seed_pool <- which(rowSums(!is.na(X) & X != "-") >= min_overlap)
+    if (length(seed_pool) < k) stop("Not enough reads with min_overlap to seed clustering.")
+    best <- NULL
+    best_obj <- Inf
+    for (s in seq_len(n_start)) {
+      H <- X[sample(seed_pool, k), , drop=FALSE]
+      cl <- rep(NA_integer_, n)
+      obj <- Inf
+      for (it in seq_len(max_iter)) {
+        rates <- sapply(seq_len(k), function(j) apply(X, 1, function(r) read_vs_hap(r, H[j, ], min_overlap)["rate"]))
+        if (k == 1L) rates <- matrix(rates, ncol=1)
+        cl_new <- apply(rates, 1, function(v) if (all(is.na(v))) NA_integer_ else which.min(v))
+        if (identical(cl_new, cl)) break
+        cl <- cl_new
+        for (j in seq_len(k)) {idx <- which(cl == j)
+        H[j, ] <- if (!length(idx)) X[sample(seed_pool, 1), ] else apply(X[idx, , drop=FALSE], 2, mode_base)}
+        valid_idx <- which(!is.na(cl) & cl >= 1L & cl <= nrow(H)) # Calculate the objective only for valid cluster assignments
+        if (!length(valid_idx)) {
+          obj <- Inf
+        } else {
+          obj <- sum(vapply(valid_idx,function(i) {
+            cl_i <- as.integer(cl[i])
+            rvh <- read_vs_hap(X[i, ], H[cl_i, , drop = TRUE], min_overlap)
+            if (is.na(rvh["rate"])) return(0)
+            rvh["rate"] * rvh["n"]
+          }, numeric(1)))
+        }
+      }
+      if (obj < best_obj) {best_obj <- obj
+      best <- list(cl=cl, H=H, objective=obj)}
+    }
+    scores <- sapply(seq_len(k), function(j) apply(X, 1, function(r) read_vs_hap(r, best$H[j, ], min_overlap)["rate"]))
+    if (k == 1L) scores <- matrix(scores, ncol=1)
+    colnames(scores) <- paste0("hap", seq_len(k))
+    best_h <- apply(scores, 1, function(v) if (all(is.na(v))) NA_character_ else names(which.min(v)))
+    best_s <- apply(scores, 1, function(v) if (all(is.na(v))) NA_real_ else min(v, na.rm=TRUE))
+    second <- apply(scores, 1, function(v) {v <- v[!is.na(v)]
+    if (length(v) < 2) NA_real_ else sort(v)[2]})
+    assignments <- data.frame(
+      read_id=rownames(df_snps),
+      hap=best_h,
+      best_mismatch=best_s,
+      second_mismatch=second,
+      delta=second - best_s,
+      stringsAsFactors=FALSE
+    )
+    rownames(best$H) <- paste0("hap", seq_len(nrow(best$H)))
+    list(haplotypes=best$H, clustering=best$cl, scores=scores, assignments=assignments, objective=best_obj)
+  }
+  # Test k = 2 through k_max haplotypes and retain the fit with the smallest mismatch objective
+  infer_haplotypes <- function(df, k_max = 6L, min_cov = 20L, min_maf = 0.05, min_overlap = 5L, n_start = 30L) {
+    if (k_max < 2L) stop("k_max must be >= 2.")
+    info <- pick_informative_sites(df, min_cov=min_cov, min_maf=min_maf)
+    pos <- info$pos
+    if (length(pos) < 5L) stop("Too few informative SNP positions. Relax min_cov/min_maf.")
+    df_snps <- df[, pos, drop=FALSE]
+    fits <- lapply(seq.int(2L, k_max), function(k) {
+      fit <- kmodes_hap(df_snps, k=k, n_start=n_start, max_iter=max_iter, min_overlap=min_overlap)
+      tab <- table(fit$clustering, useNA="no")
+      data.frame(k=k, objective=fit$objective, assigned_reads=sum(!is.na(fit$clustering)),
+                 smallest_cluster=if (length(tab)) min(as.integer(tab)) else NA_integer_, stringsAsFactors=FALSE) -> summ
+      list(fit=fit, summary=summ, df_snps=df_snps)
+    })
+    summ <- do.call(rbind, lapply(fits, `[[`, "summary"))
+    best_idx <- which.min(summ$objective)
+    list(summary=summ, best=fits[[best_idx]]$fit, df_snps=fits[[best_idx]]$df_snps, informative=info)
+  }
+  # Check that enough positions and reads are available and reduce k_max when the data are sparse
+  infer_haplotypes_adaptive <- function(df, k_max = 6L, min_cov = 5L, min_maf = 0, min_overlap = 5L, n_start = 30L) {
+    if (!nrow(df) || !ncol(df)) stop("Empty read-by-position matrix.")
+    info <- pick_informative_sites(df, min_cov=min_cov, min_maf=min_maf)
+    pos <- info$pos
+    if (length(pos) < 5L) stop("Too few informative positions: ", length(pos))
+    called <- rowSums(!is.na(df[, pos, drop=FALSE]) & df[, pos, drop=FALSE] != "-")
+    seed_pool <- which(called >= min_overlap)
+    if (length(seed_pool) < 2L) {
+      stop("Too few reads with at least ", min_overlap, " informative positions: ", length(seed_pool))
+    }
+    infer_haplotypes(
+      df=df,
+      k_max=min(as.integer(k_max), length(seed_pool)),
+      min_cov=min_cov,
+      min_maf=min_maf,
+      min_overlap=min_overlap,
+      n_start=n_start
+    )
+  }
+  #### Window selection and host–Mc comparison ####
+  # Keep windows with enough host/Mc reads and rank them primarily by Mc coverage, then host coverage
+  rank_candidate_windows <- function(scan) {
+    if (is.null(scan$window_summary) || !nrow(scan$window_summary)) return(data.table::data.table())
+    x <- data.table::copy(scan$window_summary)[host_reads >= min_host_reads & Mc_reads >= min_Mc_reads]
+    if (!nrow(x)) return(data.table::data.table())
+    x[, score := 1e6 * Mc_reads + 1e3 * host_reads + Mc_base_observations + host_base_observations / 100]
+    utils::head(x[order(-score, -Mc_reads, -host_reads)], top_n)
+  }
+  # Remove low-support haplotype clusters using their fraction of all assigned reads
+  supported_haplotypes <- function(fit, min_reads_frac = 0.15, top_n = NULL) {
+    tab <- table(fit$assignments$hap, useNA="no")
+    if (!length(tab)) {
+      return(list(
+        haplotypes=fit$haplotypes[0, , drop=FALSE],
+        support=data.table::data.table(hap=character(), n=integer(), frac=numeric()))
+      )
+    }
+    support <- data.table::data.table(hap=names(tab), n=as.integer(tab))
+    support[, frac := n / sum(n)]
+    support <- support[frac >= min_reads_frac][order(-frac)]
+    if (!is.null(top_n) && nrow(support)) support <- utils::head(support, top_n)
+    hap_idx <- as.integer(sub("^hap", "", support$hap))
+    keep <- !is.na(hap_idx) & hap_idx >= 1L & hap_idx <= nrow(fit$haplotypes)
+    support <- support[keep]
+    hap_idx <- hap_idx[keep]
+    H <- fit$haplotypes[hap_idx, , drop=FALSE]
+    rownames(H) <- support$hap
+    list(haplotypes=H, support=support)
+  }
+  # Calculate base mismatches between every supported Mc and host haplotype over their shared positions
+  compare_haps <- function(H_host, H_Mc) {
+    if (!nrow(H_host) || !nrow(H_Mc)) return(empty_cmp())
+    rownames(H_host) <- paste0("host_", rownames(H_host))
+    rownames(H_Mc) <- paste0("Mc_", rownames(H_Mc))
+    shared_pos <- intersect(colnames(H_host), colnames(H_Mc))
+    if (!length(shared_pos)) return(empty_cmp())
+    out <- list()
+    z <- 1L
+    for (i in seq_len(nrow(H_Mc))) for (j in seq_len(nrow(H_host))) {
+      mc_seq <- H_Mc[i, shared_pos]
+      host_seq <- H_host[j, shared_pos]
+      ok <- !is.na(mc_seq) & !is.na(host_seq) & mc_seq != "-" & host_seq != "-"
+      n_shared <- sum(ok)
+      n_mismatch <- if (n_shared < min_overlap) NA_integer_ else sum(mc_seq[ok] != host_seq[ok])
+      out[[z]] <- data.table::data.table(
+        Mc_hap=rownames(H_Mc)[i],
+        host_hap=rownames(H_host)[j],
+        n_shared_sites=n_shared,
+        n_mismatch=n_mismatch,
+        mismatch_rate=ifelse(is.na(n_mismatch), NA_real_, n_mismatch / n_shared)
+      )
+      z <- z + 1L
+    }
+    data.table::rbindlist(out)[order(mismatch_rate, -n_shared_sites)]
+  }
+  # Store supported haplotypes, support fractions, and the filtered host–Mc comparison in a result
+  add_clean_comparison <- function(x) {
+    x$clean_comparison <- NULL
+    x$host_supported_haps <- NULL
+    x$Mc_supported_haps <- NULL
+    x$host_hap_support <- NULL
+    x$Mc_hap_support <- NULL
+    if (!identical(x$status, "success") || inherits(x$host_fit, "error") || inherits(x$Mc_fit, "error")) return(x)
+    hs <- supported_haplotypes(x$host_fit$best, min_reads_frac=host_min_reads_frac, top_n=host_top_n)
+    ms <- supported_haplotypes(x$Mc_fit$best, min_reads_frac=Mc_min_reads_frac, top_n=Mc_top_n)
+    x$host_supported_haps <- hs$haplotypes
+    x$Mc_supported_haps <- ms$haplotypes
+    x$host_hap_support <- hs$support
+    x$Mc_hap_support <- ms$support
+    x$clean_comparison <- compare_haps(hs$haplotypes, ms$haplotypes)
+    x
+  }
+  # Build host and Mc matrices, phase each population, record failures, perform the clean comparison
+  phase_one_window <- function(scan, win) {
+    df_host <- long_to_window_matrix(scan$host_long, win$start, win$end)
+    df_Mc <- long_to_window_matrix(scan$Mc_long, win$start, win$end)
+    host_fit <- tryCatch(
+      infer_haplotypes_adaptive(
+        df_host,
+        k_max=host_k_max,
+        min_cov=host_min_cov,
+        min_maf=host_min_maf,
+        min_overlap=min_overlap,
+        n_start=n_start
+      ),
+      error=function(e) e)
+    Mc_fit <- tryCatch(
+      infer_haplotypes_adaptive(
+        df_Mc,
+        k_max=Mc_k_max,
+        min_cov=Mc_min_cov,
+        min_maf=Mc_min_maf,
+        min_overlap=min_overlap,
+        n_start=n_start
+      ),
+      error=function(e) e)
+    status <- "success"
+    if (inherits(host_fit, "error")) {
+      status <- paste0("host_failed: ", conditionMessage(host_fit))
+    }
+    if (inherits(Mc_fit, "error")) {
+      status <- paste0(ifelse(status == "success", "", paste0(status, " | ")), "Mc_failed: ", conditionMessage(Mc_fit))
+    }
+    add_clean_comparison(
+      list(
+        gene_short=scan$gene_short,
+        gene_name=scan$gene_name,
+        transcript_id=scan$transcript_id,
+        strand=scan$strand,
+        window_id=win$window_id,
+        start=win$start,
+        end=win$end,
+        host_reads_window=win$host_reads,
+        Mc_reads_window=win$Mc_reads,
+        df_host=df_host,
+        df_Mc=df_Mc,
+        host_fit=host_fit,
+        Mc_fit=Mc_fit,
+        status=status
+      )
+    )
+  }
+  # Try ranked windows and return the first one that phases successfully, optionally requiring a valid comparison
+  phase_best_window_for_gene <- function(scan) {
+    candidates <- rank_candidate_windows(scan)
+    # Retain the best available window so its read counts still appear in the summary, but do not attempt phasing
+    if (!nrow(candidates)) {
+      all_windows <- data.table::copy(scan$window_summary)
+      if (!nrow(all_windows)) {
+        return(
+          list(
+            gene_short = scan$gene_short,
+            gene_name = scan$gene_name,
+            status = "no_candidate_windows",
+            attempts = NULL
+          )
+        )
+      }
+      all_windows[, score := 1e6 * Mc_reads + 1e3 * host_reads + Mc_base_observations + host_base_observations / 100]
+      best_available <- all_windows[order(-score, -Mc_reads, -host_reads)][1]
+      return(
+        list(
+          gene_short = scan$gene_short,
+          gene_name = scan$gene_name,
+          transcript_id = scan$transcript_id,
+          strand = scan$strand,
+          window_id = best_available$window_id,
+          start = best_available$start,
+          end = best_available$end,
+          host_reads_window = best_available$host_reads,
+          Mc_reads_window = best_available$Mc_reads,
+          status = "no_candidate_windows",
+          attempts = NULL
+        )
+      )
+    }
+    attempts <- lapply(  # Try each ranked candidate window
+      seq_len(nrow(candidates)),
+      function(i) phase_one_window(scan = scan, win = candidates[i])
+    )
+    success_idx <- which(   # Prefer a window where both host and Mc phased successfully
+      vapply(attempts, function(x) {
+        good <- identical(x$status, "success")
+        if (!require_clean_comparison) return(good)
+        good &&
+          !is.null(x$clean_comparison) &&
+          nrow(x$clean_comparison) > 0L &&
+          any(!is.na(x$clean_comparison$mismatch_rate))
+      }, logical(1))
+    )
+    if (length(success_idx)) {
+      out <- attempts[[success_idx[1]]]
+      out$attempts <- attempts
+      return(out)
+    }
+    # If no complete host–Mc result, retain a window where host phasing succeeded rather than an arbitrary failed attempt.
+    host_ok <- vapply(attempts, function(x) {
+      !is.null(x$host_fit) && !inherits(x$host_fit, "error")
+    }, logical(1))
+    fallback_idx <- if (any(host_ok)) which(host_ok)[1] else 1L
+    out <- attempts[[fallback_idx]]
+    out$status <- paste0("no_successful_window; best_attempt_status: ", out$status)
+    out$attempts <- attempts
+    out
+  }
+  #### Output assembly ####
+  # Convert one gene’s detailed result into a single summary row with window, read, haplotype, and mismatch information
+  summarize_phase_result <- function(x) {
+    hap_count <- function(fit) if (is.null(fit) || inherits(fit, "error")) {
+      NA_character_
+    } else {
+      tab <- table(fit$best$assignments$hap, useNA="ifany")
+      paste(names(tab), as.integer(tab), sep=":", collapse="; ")
+    }
+    best <- if (!is.null(x$clean_comparison) && nrow(x$clean_comparison)) {
+      x$clean_comparison[!is.na(mismatch_rate)][order(mismatch_rate, -n_shared_sites)][1]
+    } else NULL
+    data.table::data.table(
+      gene=x$gene_short %||% NA_character_,
+      status=x$status %||% NA_character_,
+      window_id=x$window_id %||% NA_integer_,
+      start=x$start %||% NA_integer_,
+      end=x$end %||% NA_integer_,
+      host_reads_window=x$host_reads_window %||% NA_integer_,
+      Mc_reads_window=x$Mc_reads_window %||% NA_integer_,
+      host_hap_counts=hap_count(x$host_fit), Mc_hap_counts=hap_count(x$Mc_fit),
+      best_Mc_hap=if (is.null(best) || !nrow(best)) NA_character_ else best$Mc_hap,
+      best_host_hap=if (is.null(best) || !nrow(best)) NA_character_ else best$host_hap,
+      shared_sites=if (is.null(best) || !nrow(best)) NA_integer_ else best$n_shared_sites,
+      mismatches=if (is.null(best) || !nrow(best)) NA_integer_ else best$n_mismatch,
+      mismatch_rate=if (is.null(best) || !nrow(best)) NA_real_ else best$mismatch_rate
+    )
+  }
+  # Scan every requested gene while capturing gene-specific errors instead of stopping the whole run
+  scans <- lapply(genes, function(g) tryCatch(
+    scan_one_hla_gene(g),
+    error=function(e) list(
+      gene_short=g,
+      gene_name=unname(hla_gene_map[g]),
+      status=paste0("scan_error: ", conditionMessage(e)))
+  ))
+  names(scans) <- genes
+  # Phase the best window for every successfully scanned gene
+  phases <- lapply(scans, function(sc) {
+    if (is.null(sc$window_summary) || is.null(sc$host_long) || is.null(sc$Mc_long)) {
+      return(list(
+        gene_short=sc$gene_short,
+        gene_name=sc$gene_name,
+        status=sc$status %||% "invalid_scan_object")
+      )
+    }
+    tryCatch(
+      phase_best_window_for_gene(sc),
+      error=function(e) list(
+        gene_short=sc$gene_short,
+        gene_name=sc$gene_name,
+        status=paste0("phase_error: ", conditionMessage(e))
+      )
+    )
+  })
+  names(phases) <- genes
+  # Combine all gene summaries and sorts successful, low-mismatch, strongly supported results first
+  summary <- data.table::rbindlist(lapply(phases, summarize_phase_result), fill=TRUE)
+  summary <- summary[order(status != "success", mismatch_rate, -shared_sites, -Mc_reads_window)]
+  out <- list(
+    summary = summary,
+    phase = phases,
+    scan = scans,
+    params = list(
+      window_size = window_size,
+      step_size = step_size,
+      exonic_only = exonic_only,
+      top_n = top_n,
+      host_k_max = host_k_max,
+      Mc_k_max = Mc_k_max,
+      host_min_cov = host_min_cov,
+      Mc_min_cov = Mc_min_cov,
+      host_min_maf = host_min_maf,
+      Mc_min_maf = Mc_min_maf,
+      min_overlap = min_overlap,
+      n_start = n_start,
+      host_min_reads_frac = host_min_reads_frac,
+      Mc_min_reads_frac = Mc_min_reads_frac
+    )
+  )
+  # Report total successful runtime as hh:mm:ss
+  elapsed_sec <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")))
+  elapsed_hms <- sprintf(
+    "%02d:%02d:%02d",
+    elapsed_sec %/% 3600L,
+    (elapsed_sec %% 3600L) %/% 60L,
+    elapsed_sec %% 60L
+  )
+  message("Done! Elapsed time: ", elapsed_hms)
+  return(out)
+}
+```
+
+```{r hla_annotation_and_optional_example, eval=params$run_hla_example}
+hla_region <- GenomicRanges::GRanges(
+  seqnames = "chr6",
+  ranges = IRanges::IRanges(start = 20e6, end = 40e6)
+)
+hla_ann <- rtracklayer::import(HLA_GTF, which = hla_region)
+
+manifest <- data.table::fread(
+  file.path(HLA_PROJECT_ROOT, "split_bams", "Mc_positive_samples_manifest.tsv"),
+  data.table = TRUE
+)
+
+samp <- "NC7"
+specimen_row <- manifest[xref == samp]
+specimen_hla <- phase_hla_haplotypes(
+  ann = hla_ann,
+  bam_host = specimen_row$host_bam,
+  bam_mc = specimen_row$Mc_bam,
+  window_size = 600L,
+  step_size = 300L,
+  host_k_max = 6L,
+  Mc_k_max = 6L,
+  host_min_cov = 5L,
+  Mc_min_cov = 2L,
+  host_min_maf = 0,
+  Mc_min_maf = 0,
+  min_overlap = 5L,
+  n_start = 5L,
+  top_n = 10L
+)
+specimen_hla$summary[, samp := samp]
+data.table::setcolorder(
+  specimen_hla$summary,
+  c("samp", setdiff(names(specimen_hla$summary), "samp"))
+)
+hla_example_dir <- file.path(HLA_PROJECT_ROOT, "hla_haplo_phasing")
+dir.create(hla_example_dir, recursive = TRUE, showWarnings = FALSE)
+base::saveRDS(
+  specimen_hla,
+  file.path(
+    hla_example_dir,
+    paste0(samp, "_hla_haplo_phasing_attempt.RDS")
+  )
+)
+data.table::fwrite(
+  specimen_hla$summary,
+  file.path(hla_example_dir, paste0(samp, "_hla_haplo_phasing_summary.tsv")),
+  sep = "\t"
+)
+```
+
+```{bash hla_full_cohort_cluster_step, eval=FALSE}
+cd /fh/fast/nelson_l/Brain_SeqData/Weinstein_Nelson_BrainMMc/Hum_Prefrontal_gest_adult_cellector/split_bams
+sbatch --export=ALL,OVERWRITE=1 hla_phasing_array.sbatch
+```
+
+## Code to create Figure 1G and Supplementary Figure S3: HLA haplotype reconstructions
+
+The plot classification table is intentionally explicit because the informative/shared/nonshared designation was reviewed at the sample–gene level. Display labels map internal file IDs to the proband labels used in the manuscript.
+
+```{r hla_load_successful_results_and_plot, eval=params$run_downstream_analyses}
+display_sample_labels <- c(
+  `12yo` = "Herring-12yo",
+  `14yo` = "Herring-14yo",
+  `2yoa` = "Herring-2yoa",
+  `5JW23` = "BRE023-Hippo-5p",
+  `CT2` = "Feng-CT2",
+  `ga34` = "Herring-ga34",
+  `JW44` = "BRE044-Hippo",
+  `JW44b` = "BRE044-Temp",
+  `NC17` = "Lau-NC17",
+  `NC7` = "Lau-NC7"
+)
+
+#### Load saved results for samples with at least one successful HLA-gene reconstruction
+hla_dir <- file.path(HLA_PROJECT_ROOT, "hla_haplo_phasing")
+
+if (!dir.exists(hla_dir)) {
+  stop("HLA result directory not found: ", hla_dir,
+       ". Run the split-BAM and cohort-phasing cluster steps first.")
+}
+
+summary_files <- list.files(
+  hla_dir,
+  pattern = "_hla_haplo_phasing_summary\\.tsv$",
+  full.names = TRUE
+)
+
+if (!length(summary_files)) {
+  stop("No HLA phasing summary files were found in: ", hla_dir)
+}
+
+## Identify samples having at least one gene with status exactly "success".
+successful_samples <- vapply(summary_files, function(summary_file) {
+  summary_dt <- data.table::fread(summary_file, select = "status", data.table = TRUE)
+  any(summary_dt$status == "success", na.rm = TRUE)
+}, logical(1))
+
+summary_files <- summary_files[successful_samples]
+if (!length(summary_files)) {
+  stop("HLA summary files were found, but none contained a successful phasing result.")
+}
+samp <- sub("_hla_haplo_phasing_summary\\.tsv$", "", basename(summary_files))
+rds_files <- file.path(hla_dir, paste0(samp, "_hla_haplo_phasing_attempt.RDS"))
+missing_rds <- rds_files[!file.exists(rds_files)]
+if (length(missing_rds)) warning("Missing RDS files:\n", paste(missing_rds, collapse = "\n"))
+
+keep <- file.exists(rds_files)
+rds_files <- rds_files[keep]
+samp <- samp[keep]
+if (!length(rds_files)) {
+  stop("Successful HLA summaries were found, but no matching RDS files exist.")
+}
+
+## Load successful specimens into a named list.
+hla_successful <- stats::setNames(
+  lapply(rds_files, base::readRDS),
+  samp
+)
+
+#### Visualize ####
+
+## Collapse haplotypes that are identical wherever both are defined.
+## Their read support is combined into the retained haplotype.
+hap_plots <- lapply(names(hla_successful), function(samp) {
+  collapse_identical_haps <- function(H, support) {
+    H <- as.matrix(H)
+    if (!nrow(H)) return(list(haplotypes = H, support = support[0]))
+    support <- data.table::copy(support)
+    support <- support[match(rownames(H), hap)]
+    keep <- rep(TRUE, nrow(H))
+    if (nrow(H) >= 2L) {
+      for (i in 2:nrow(H)) {
+        for (j in seq_len(i - 1L)) {
+          if (!keep[j]) {
+            next
+          }
+          observed <- !is.na(H[i, ]) & !is.na(H[j, ])
+          if (sum(observed) > 0L && all(H[i, observed] == H[j, observed])) {
+            support$n[j] <- support$n[j] + support$n[i]
+            support$frac[j] <- support$frac[j] + support$frac[i]
+            keep[i] <- FALSE
+            break
+          }
+        }
+      }
+    }
+    list(haplotypes = H[keep, , drop = FALSE], support = support[keep])
+  }
+  merge_hap_mats <- function(H1, H2, prefix1 = "host_", prefix2 = "Mc_", fill = NA_character_) {
+    H1 <- as.matrix(H1)
+    H2 <- as.matrix(H2)
+    if (is.null(colnames(H1)) || is.null(colnames(H2))) {
+      stop("Both haplotype matrices must have genomic-position column names.")
+    }
+    cols <- unique(c(colnames(H1), colnames(H2)))
+    numeric_cols <- suppressWarnings(as.numeric(cols))
+    if (all(is.na(numeric_cols))) {
+      cols_ordered <- sort(cols)
+    } else {
+      cols_ordered <- cols[order(is.na(numeric_cols), numeric_cols, cols)]
+    }
+    A1 <- matrix(
+      fill,
+      nrow = nrow(H1),
+      ncol = length(cols_ordered),
+      dimnames = list(rownames(H1), cols_ordered)
+    )
+    A2 <- matrix(
+      fill,
+      nrow = nrow(H2),
+      ncol = length(cols_ordered),
+      dimnames = list(rownames(H2), cols_ordered)
+    )
+    A1[, colnames(H1)] <- H1
+    A2[, colnames(H2)] <- H2
+    rownames(A1) <- paste0(prefix1, rownames(A1))
+    rownames(A2) <- paste0(prefix2, rownames(A2))
+    rbind(A1, A2)
+  }
+  plot_hap_matrix <- function(H, compare_deletions = TRUE, xlim = NULL, title = NULL) {
+    H <- as.matrix(H)
+    if (is.null(rownames(H)) || is.null(colnames(H))) {
+      stop("H must have row names and column names.")
+    }
+    df_long <- H |>
+      as.data.frame(stringsAsFactors = FALSE) |>
+      tibble::rownames_to_column("hap") |>
+      tidyr::pivot_longer(
+        cols = -hap,
+        names_to = "pos",
+        values_to = "base"
+      ) |>
+      dplyr::mutate(
+        pos_num = suppressWarnings(as.numeric(pos)),
+        hap = factor(hap, levels = rev(unique(hap)))
+      )
+    if (!is.null(xlim)) {
+      if (length(xlim) != 2L) stop("xlim must be NULL or a length-2 vector.")
+      xlim <- suppressWarnings(as.numeric(xlim))
+      if (anyNA(xlim)) stop("xlim values must be coercible to numeric positions.")
+      lo <- min(xlim)
+      hi <- max(xlim)
+      df_long <- df_long |>
+        dplyr::filter(
+          !is.na(pos_num),
+          pos_num >= lo,
+          pos_num <= hi
+        )
+    }
+    pos_state <- df_long |>
+      dplyr::group_by(pos) |>
+      dplyr::summarise(
+        match = {
+          observed <- base[!is.na(base)]
+          if (!compare_deletions) observed <- observed[observed != "-"]
+          length(unique(observed)) <= 1L
+        },
+        .groups = "drop"
+      )
+    df_plot <- df_long |>
+      dplyr::left_join(pos_state, by = "pos") |>
+      dplyr::mutate(
+        fill = dplyr::case_when(
+          is.na(base) ~ NA_character_,
+          !compare_deletions & base == "-" ~ NA_character_,
+          match ~ "match",
+          TRUE ~ base
+        )
+      )
+    palette <- c(
+      match = "grey80",
+      A = "#FF2D95",
+      C = "#00D4FF",
+      G = "#39FF14",
+      T = "#FFB000",
+      "-" = "grey35"
+    )
+    p <- ggplot2::ggplot(
+      df_plot,
+      ggplot2::aes(
+        x = pos_num,
+        y = hap,
+        fill = fill
+      )
+    ) +
+      ggplot2::geom_tile(
+        width = 1,
+        height = 0.95
+      ) +
+      ggplot2::scale_fill_manual(
+        values = palette,
+        na.value = "gray97",
+        drop = FALSE
+      ) +
+      ggplot2::scale_x_continuous(
+        breaks = scales::pretty_breaks(n = 10)
+      ) +
+      ggplot2::theme_minimal(base_size = 12) +
+      ggplot2::theme(
+        panel.grid = ggplot2::element_blank(),
+        axis.text.x = ggplot2::element_text(
+          size = 6,
+          angle = 45,
+          vjust = 1,
+          hjust = 1
+        )
+      ) +
+      ggplot2::labs(
+        title = title,
+        x = "chr6 position",
+        y = NULL,
+        fill = NULL
+      )
+    if (!is.null(xlim)) {
+      p <- p +
+        ggplot2::coord_cartesian(
+          xlim = range(xlim),
+          expand = FALSE
+        )
+    }
+    p
+  }
+  specimen <- hla_successful[[samp]]
+  success_genes <- specimen$summary[status == "success", gene]
+  sample_plots <- lapply(success_genes, function(gene) {
+    phase_result <- specimen$phase[[gene]]
+    host_collapsed <- collapse_identical_haps(
+      H = phase_result$host_supported_haps,
+      support = phase_result$host_hap_support
+    )
+    Mc_collapsed <- collapse_identical_haps(
+      H = phase_result$Mc_supported_haps,
+      support = phase_result$Mc_hap_support
+    )
+    H_host <- host_collapsed$haplotypes
+    H_Mc <- Mc_collapsed$haplotypes
+    host_support <- host_collapsed$support
+    Mc_support <- Mc_collapsed$support
+    ## Retain at most the two most-supported haplotypes.
+    if (nrow(H_host) > 2L) {
+      H_host <- H_host[1:2, , drop = FALSE]
+      host_support <- host_support[1:2]
+    }
+    if (nrow(H_Mc) > 2L) {
+      H_Mc <- H_Mc[1:2, , drop = FALSE]
+      Mc_support <- Mc_support[1:2]
+    }
+    rownames(H_host) <- paste0(rownames(H_host), "\n(", host_support$n, 
+                               " reads [", sprintf("%.1f", 100 * host_support$frac), "%])")
+    rownames(H_Mc) <- paste0(rownames(H_Mc), "\n(", Mc_support$n, 
+                             " reads [", sprintf("%.1f", 100 * Mc_support$frac), "%])")
+    H_merged <- merge_hap_mats(
+      H1 = H_host, H2 = H_Mc,
+      prefix1 = "host_",
+      prefix2 = "Mc_"
+    )
+    plot_hap_matrix(
+      H = H_merged,
+      compare_deletions = TRUE,
+      title = paste0(dplyr::coalesce(unname(display_sample_labels[samp]), samp), " — HLA-", gene)
+    )
+  })
+  names(sample_plots) <- success_genes
+  sample_plots
+}); names(hap_plots) <- names(hla_successful)
+```
+
+```{r figure_1g_and_supplementary_s3_hla_panels, eval=params$run_downstream_analyses}
+# Classification of each sample/gene plot (manually done)
+plot_class <- tibble::tribble(
+  ~sample, ~gene,   ~category,
+  "12yo",  "DRA",   "shared/nonshared haplotype detected",
+  "14yo",  "C",     "shared/nonshared haplotype detected",
+  "14yo",  "B",     "nonshared haplotype detected",
+  "2yoa",  "A",     "not informative",
+  "5JW23", "DPA1",  "not informative",
+  "CT2",   "A",     "not informative",
+  "ga34",  "E",     "not informative",
+  "ga34",  "DRB1",  "not informative",
+  "JW44",  "A",     "shared/nonshared haplotype detected",
+  "JW44",  "E",     "not informative",
+  "JW44",  "C",     "shared/nonshared haplotype detected",
+  "JW44",  "TAP2",  "shared/nonshared haplotype detected",
+  "JW44",  "DRB5",  "not informative",
+  "JW44",  "DRA",   "not informative",
+  "JW44b", "A",     "shared/nonshared haplotype detected",
+  "JW44b", "C",     "shared/nonshared haplotype detected",
+  "JW44b", "DPB2",  "not informative",
+  "NC17",  "E",     "not informative",
+  "NC17",  "DRA",   "shared haplotype detected",
+  "NC17",  "DQA1",  "shared haplotype detected",
+  "NC17",  "DRB1",  "shared/nonshared haplotype detected",
+  "NC17",  "DMB",   "not informative",
+  "NC17",  "DMA",   "not informative",
+  "NC17",  "B",     "nonshared haplotype detected",
+  "NC17",  "DPB1",  "nonshared haplotype detected",
+  "NC17",  "C",     "nonshared haplotype detected",
+  "NC17",  "DQB1",  "nonshared haplotype detected",
+  "NC7",   "DPB1",  "shared haplotype detected"
+)
+
+# Helper function to retrieve plots belonging to a category
+get_category_plots <- function(category_name) {
+  plot_class %>%
+    dplyr::filter(category == category_name) %>%
+    dplyr::mutate(plot = purrr::map2(sample, gene, ~ hap_plots[[.x]][[.y]])) %>%
+    dplyr::pull(plot) %>%
+    purrr::compact()
+}
+
+# Helper to make a panel heading
+panel_title <- function(x) {
+  patchwork::wrap_elements(
+    full = grid::textGrob(x, x = 0, just = "left", gp = grid::gpar(fontface = "bold",fontsize = 12))
+  )
+}
+
+title_A <- panel_title("A. Shared haplotype detected")
+title_B <- panel_title("B. Nonshared haplotype detected")
+title_C <- panel_title("C. Not informative")
+
+plots_shared <- get_category_plots("shared haplotype detected")
+plots_nonshared <- get_category_plots("nonshared haplotype detected")
+plots_notinformative <- get_category_plots("not informative")
+
+ncol_plots <- 3
+# Number of rows required by each panel
+nrow_A <- ceiling(length(plots_shared) / ncol_plots)
+nrow_B <- ceiling(length(plots_nonshared) / ncol_plots)
+nrow_C <- ceiling(length(plots_notinformative) / ncol_plots)
+
+panel_A <- patchwork::wrap_plots(
+  plotlist = plots_shared,
+  ncol = ncol_plots,
+  guides = "collect"
+) 
+panel_B <- patchwork::wrap_plots(
+  plotlist = plots_nonshared,
+  ncol = ncol_plots,
+  guides = "collect"
+) 
+panel_C <- patchwork::wrap_plots(
+  plotlist = plots_notinformative,
+  ncol = ncol_plots,
+  guides = "collect"
+) 
+
+# Combine panels A-C
+combined_plot <- title_A / panel_A / title_B / panel_B / title_C / panel_C  +
+   # small fixed-ish space for each heading;
+  patchwork::plot_layout(
+    heights = c(0.12, nrow_A, 0.12, nrow_B, 0.12, nrow_C),
+    guides = "collect"
+  ) &
+  ggplot2::theme(legend.position = "right")
+
+combined_plot # 20 x 15 in
+
+# Separate figure: shared/nonshared haplotype detected
+plots_shared_nonshared <- get_category_plots("shared/nonshared haplotype detected")
+
+combined_shared_nonshared <- patchwork::wrap_plots(
+  plotlist = plots_shared_nonshared,
+  ncol = 2,
+  guides = "collect"
+) +
+  patchwork::plot_annotation(title = "Shared/nonshared haplotype detected") &
+  ggplot2::theme(legend.position = "right")
+
+combined_shared_nonshared # 11 x 8.5 in
+
+ggplot2::ggsave(
+  file.path(FIG_DIR, "Figure1G_HLA_shared_nonshared.pdf"),
+  combined_shared_nonshared,
+  width = 11,
+  height = 8.5
+)
+ggplot2::ggsave(
+  file.path(FIG_DIR, "SupplementaryFigureS3_HLA_phasing.pdf"),
+  combined_plot,
+  width = 20,
+  height = 15
+)
+```
+
+# Cell-type identities and transcriptional profiles (Figure 2)
+
+## Code to create Figure 2A: viewmastR cell-type UMAPs
+
+```{r figure_2a_viewmastr_umaps, eval=params$run_downstream_analyses}
+fig2A_3prime <- DimPlot_scCustom(
+  se3_mrg,
+  group.by = "viewmastR_pred",
+  label = FALSE,
+  pt.size = 0.1,
+  colors_use = bmcols
+) + thm_embedding
+
+fig2A_5prime <- DimPlot_scCustom(
+  se5_mrg,
+  group.by = "viewmastR_pred",
+  label = FALSE,
+  pt.size = 0.1,
+  colors_use = bmcols
+) + thm_embedding
+
+fig2A_controls <- DimPlot_scCustom(
+  brain,
+  group.by = "viewmastR_pred",
+  label = FALSE,
+  pt.size = 0.1,
+  colors_use = bmcols,
+  raster = FALSE
+) + thm_embedding
+
+fig2A_3prime
+fig2A_5prime
+fig2A_controls
+```
+
+## Code to create Supplementary Figure S4: capture-level cell-type composition
+
+```{r supplementary_figure_s4_cell_composition, eval=params$run_downstream_analyses}
+cell_composition <- function(seu, sample_var, panel) {
+  seu[[]] |>
+    tibble::rownames_to_column("cell") |>
+    dplyr::transmute(
+      sample = as.character(.data[[sample_var]]),
+      celltype = as.character(viewmastR_pred),
+      panel = panel
+    ) |>
+    dplyr::filter(!is.na(sample), !is.na(celltype)) |>
+    dplyr::count(panel, sample, celltype, name = "n") |>
+    dplyr::group_by(panel, sample) |>
+    dplyr::mutate(proportion = n / sum(n)) |>
+    dplyr::ungroup()
+}
+
+sample_annotations <- function(seu, sample_var, panel) {
+  seu[[]] |>
+    dplyr::transmute(
+      sample = as.character(.data[[sample_var]]),
+      Sex = dplyr::case_when(
+        grepl("^F", as.character(sex), ignore.case = TRUE) ~ "F",
+        grepl("^M", as.character(sex), ignore.case = TRUE) ~ "M",
+        TRUE ~ "Unknown"
+      ),
+      Region = dplyr::coalesce(as.character(specimen), "Unknown"),
+      panel = panel
+    ) |>
+    dplyr::distinct()
+}
+
+ordered_values <- function(x) {
+  if (is.factor(x)) levels(x) else unique(as.character(x))
+}
+
+s4_bre <- dplyr::bind_rows(
+  cell_composition(se3_mrg, "BRE_id", "BRE 3′"),
+  cell_composition(se5_mrg, "BRE_id", "BRE 5′")
+)
+s4_control <- cell_composition(brain, "BRE_id", "Controls")
+s4_bre_annotations <- dplyr::bind_rows(
+  sample_annotations(se3_mrg, "BRE_id", "BRE 3′"),
+  sample_annotations(se5_mrg, "BRE_id", "BRE 5′")
+)
+s4_control_annotations <- sample_annotations(brain, "BRE_id", "Controls")
+
+bre_sample_levels <- unique(c(
+  ordered_values(se3_mrg$BRE_id),
+  ordered_values(se5_mrg$BRE_id)
+))
+control_sample_levels <- ordered_values(brain$BRE_id)
+s4_bre$sample <- factor(s4_bre$sample, levels = bre_sample_levels)
+s4_bre_annotations$sample <- factor(
+  s4_bre_annotations$sample,
+  levels = bre_sample_levels
+)
+s4_control$sample <- factor(s4_control$sample, levels = control_sample_levels)
+s4_control_annotations$sample <- factor(
+  s4_control_annotations$sample,
+  levels = control_sample_levels
+)
+
+sex_colors <- c(F = "cyan3", M = "yellow", Unknown = "grey80")
+region_values <- sort(unique(c(
+  s4_bre_annotations$Region,
+  s4_control_annotations$Region
+)))
+region_colors <- stats::setNames(
+  grDevices::gray.colors(length(region_values), start = 0.25, end = 0.85),
+  region_values
+)
+
+make_annotation_strip <- function(annotation_data, variable, legend_title, colors) {
+  plot_data <- annotation_data |>
+    dplyr::transmute(
+      sample,
+      panel,
+      annotation = legend_title,
+      value = as.character(.data[[variable]])
+    )
+  ggplot(plot_data, aes(x = sample, y = annotation, fill = value)) +
+    geom_tile() +
+    facet_grid(~ panel, scales = "free_x", space = "free_x") +
+    scale_fill_manual(values = colors, drop = FALSE, name = legend_title) +
+    labs(x = NULL, y = NULL) +
+    theme_classic() +
+    theme(
+      axis.text.x = element_blank(),
+      axis.ticks.x = element_blank(),
+      strip.text = element_blank(),
+      strip.background = element_blank(),
+      panel.spacing.x = grid::unit(0.6, "lines")
+    )
+}
+
+supfig4A_bar <- ggplot(s4_bre, aes(x = sample, y = proportion, fill = celltype)) +
+  geom_col(width = 0.9) +
+  facet_grid(~ panel, scales = "free_x", space = "free_x") +
+  scale_fill_manual(values = bmcols) +
+  scale_x_discrete(labels = function(x) sub("^[0-9]{2}_", "", x)) +
+  labs(x = NULL, y = "Proportion", fill = "Cell type") +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+
+supfig4B_bar <- ggplot(s4_control, aes(x = sample, y = proportion, fill = celltype)) +
+  geom_col(width = 0.9) +
+  facet_grid(~ panel, scales = "free_x", space = "free_x") +
+  scale_fill_manual(values = bmcols) +
+  labs(x = NULL, y = "Proportion", fill = "Cell type") +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+
+supfig4A_sex <- make_annotation_strip(
+  s4_bre_annotations, "Sex", "Pt gender", sex_colors
+)
+supfig4A_region <- make_annotation_strip(
+  s4_bre_annotations, "Region", "tissue", region_colors
+)
+supfig4B_sex <- make_annotation_strip(
+  s4_control_annotations, "Sex", "Pt gender", sex_colors
+)
+supfig4B_region <- make_annotation_strip(
+  s4_control_annotations, "Region", "tissue", region_colors
+)
+supfig4A <- supfig4A_sex / supfig4A_region / supfig4A_bar +
+  patchwork::plot_layout(heights = c(1, 1, 20), guides = "collect")
+supfig4B <- supfig4B_sex / supfig4B_region / supfig4B_bar +
+  patchwork::plot_layout(heights = c(1, 1, 20), guides = "collect")
+supfig4 <- supfig4A | supfig4B
+
+supfig4
+ggplot2::ggsave(
+  file.path(FIG_DIR, "SupFig4_cell_composition_BRE_HLT_3studies.pdf"),
+  supfig4,
+  width = 14,
+  height = 8
+)
+```
+
+## Code to create Figure 2B: cell-type-supervised, cell-number-balanced pseudobulk analysis
+
+Cell types are retained when Mc nuclei occur in at least two independent probands. Within each proband/capture and cell type, all Mc nuclei are retained, an equal number of host nuclei is sampled, and paired edgeR models are repeated over 300 host resamplings.
+
+```{r figure_2b_balanced_pseudobulk, eval=params$run_downstream_analyses}
+# Audit Mc representation before applying the cell-type inclusion rule.
+audit_viewmastr_mc <- function(
+    seu, proband_var,
+    celltype_var = "viewmastR_pred",
+    mc_var = "Mc_cellector"
+) {
+  meta <- seu[[]]
+  req <- c(proband_var, celltype_var, mc_var)
+  missing <- setdiff(req, colnames(meta))
+  if (length(missing) > 0) {
+    stop("Missing metadata: ", paste(missing, collapse = ", "))
+  }
+  by_proband <- meta |>
+    tibble::rownames_to_column("cell") |>
+    dplyr::filter(
+      !is.na(.data[[proband_var]]),
+      !is.na(.data[[celltype_var]]),
+      .data[[mc_var]] %in% c(0, 1)
+    ) |>
+    dplyr::transmute(
+      proband = as.character(.data[[proband_var]]),
+      celltype = as.character(.data[[celltype_var]]),
+      status = dplyr::if_else(.data[[mc_var]] == 0, "Mc", "Host")
+    ) |>
+    dplyr::count(proband, celltype, status, name = "n") |>
+    tidyr::pivot_wider(
+      names_from = status,
+      values_from = n,
+      values_fill = 0
+    )
+  summary <- by_proband |>
+    dplyr::group_by(celltype) |>
+    dplyr::summarise(
+      total_Mc = sum(Mc),
+      total_Host = sum(Host),
+      probands_with_Mc = sum(Mc > 0),
+      probands_with_Mc_ge2 = sum(Mc >= 2),
+      probands_with_Mc_ge3 = sum(Mc >= 3),
+      probands_with_Host = sum(Host > 0),
+      median_Mc_positive = ifelse(
+        any(Mc > 0),
+        stats::median(Mc[Mc > 0]),
+        0
+      ),
+      max_Mc_in_proband = max(Mc),
+      .groups = "drop"
+    ) |>
+    dplyr::arrange(
+      dplyr::desc(probands_with_Mc),
+      dplyr::desc(total_Mc)
+    )
+  list(
+    by_proband = by_proband,
+    summary = summary
+  )
+}
+
+audit_HLT <- audit_viewmastr_mc(
+  brain,
+  proband_var = "BRE_id"
+)
+
+audit_BRE3 <- audit_viewmastr_mc(
+  se3_mrg,
+  proband_var = "patient_age"
+)
+
+audit_BRE5 <- audit_viewmastr_mc(
+  se5_mrg,
+  proband_var = "patient_age"
+)
+
+audit_HLT$summary |> print(n = Inf)
+audit_BRE3$summary |> print(n = Inf)
+audit_BRE5$summary |> print(n = Inf)
+
+combine_mc_audits <- function(audit_list, dataset_names) {
+  by_capture <- do.call(
+    dplyr::bind_rows,
+    lapply(seq_along(audit_list), function(i) {
+      audit_list[[i]]$by_proband |>
+        dplyr::mutate(dataset = dataset_names[i])
+    })
+  )
+  # Collapse repeated captures/chemistries to the biological proband.
+  by_proband <- by_capture |>
+    dplyr::group_by(proband, celltype) |>
+    dplyr::summarise(
+      Mc = sum(Mc),
+      Host = sum(Host),
+      n_captures = dplyr::n(),
+      captures_with_Mc = sum(Mc > 0),
+      .groups = "drop"
+    )
+  summary <- by_proband |>
+    dplyr::group_by(celltype) |>
+    dplyr::summarise(
+      total_Mc = sum(Mc),
+      total_Host = sum(Host),
+      probands_with_Mc = sum(Mc > 0),
+      probands_with_Mc_ge2 = sum(Mc >= 2),
+      probands_with_Mc_ge3 = sum(Mc >= 3),
+      probands_with_Host = sum(Host > 0),
+      median_Mc_positive = ifelse(
+        any(Mc > 0),
+        stats::median(Mc[Mc > 0]),
+        0
+      ),
+      max_Mc_in_proband = max(Mc),
+      .groups = "drop"
+    ) |>
+    dplyr::arrange(
+      dplyr::desc(probands_with_Mc),
+      dplyr::desc(total_Mc)
+    )
+  list(
+    by_capture = by_capture,
+    by_proband = by_proband,
+    summary = summary
+  )
+}
+
+audit_BRE <- combine_mc_audits(
+  list(audit_BRE3, audit_BRE5),
+  c("3prime", "5prime")
+)
+
+audit_BRE$summary |> print(n = Inf)
+
+### Cell-number-balanced viewmastR-supervised analysis
+
+## require ≥ n (e.g. ≥2) Mc-positive probands for formal edgeR modeling
+n_probands <- 2
+# Healthy: formal/exploratory DE
+hlt_celltypes <- audit_HLT$summary |>
+  dplyr::filter(probands_with_Mc >= n_probands) |>
+  dplyr::pull(celltype)
+
+hlt_celltypes
+
+# Epilepsy: formal/exploratory DE
+bre_celltypes <- audit_BRE$summary |>
+  dplyr::filter(probands_with_Mc >= n_probands) |>
+  dplyr::pull(celltype)
+
+bre_celltypes
+
+## 1. Generic preparation function
+prepare_viewmastr_balanced <- function(
+    seu_list, dataset_names, proband_vars, capture_vars,
+    celltype,
+    celltype_var = "viewmastR_pred",
+    mc_var = "Mc_cellector",
+    assay = "RNA", layer = "counts"
+) {
+  stopifnot(
+    length(seu_list) == length(dataset_names),
+    length(seu_list) == length(proband_vars),
+    length(seu_list) == length(capture_vars)
+  )
+  src <- vector("list", length(seu_list))
+  for (i in seq_along(seu_list)) {
+    seu <- seu_list[[i]]
+    meta <- seu[[]]
+    req <- c(proband_vars[i], capture_vars[i], celltype_var, mc_var)
+    missing <- setdiff(req, colnames(meta))
+    if (length(missing) > 0) {
+      stop("Missing metadata in ", dataset_names[i], ": ",
+           paste(missing, collapse = ", "))
+    }
+    counts <- SeuratObject::LayerData(
+      seu,
+      assay = assay,
+      layer = layer
+    )
+    cells <- intersect(rownames(meta), colnames(counts))
+    map <- meta[cells, , drop = FALSE] |>
+      tibble::rownames_to_column("cell") |>
+      dplyr::filter(
+        .data[[celltype_var]] == celltype,
+        .data[[mc_var]] %in% c(0, 1),
+        !is.na(.data[[proband_vars[i]]]),
+        !is.na(.data[[capture_vars[i]]])
+      ) |>
+      dplyr::transmute(
+        cell,
+        proband = as.character(.data[[proband_vars[i]]]),
+        capture = as.character(.data[[capture_vars[i]]]),
+        status = dplyr::if_else(.data[[mc_var]] == 0, "Mc", "Host"),
+        source = dataset_names[i]
+      )
+    src[[i]] <- list(
+      counts = counts[, map$cell, drop = FALSE],
+      map = map,
+      source = dataset_names[i]
+    )
+  }
+  common_genes <- Reduce(
+    intersect,
+    lapply(src, function(x) rownames(x$counts))
+  )
+  src <- lapply(src, function(x) {
+    x$counts <- x$counts[common_genes, , drop = FALSE]
+    x
+  })
+  # Capture-level audit
+  strata <- dplyr::bind_rows(
+    lapply(src, function(x) {
+      x$map |>
+        dplyr::count(source, proband, capture, status, name = "n_cells") |>
+        tidyr::pivot_wider(
+          names_from = status,
+          values_from = n_cells,
+          values_fill = 0
+        )
+    })
+  ) |>
+    dplyr::filter(Mc > 0, Host >= Mc)
+  probands <- unique(strata$proband)
+  list(
+    sources = src,
+    common_genes = common_genes,
+    strata = strata,
+    probands = probands,
+    n_probands = length(probands),
+    total_Mc = sum(strata$Mc),
+    celltype = celltype
+  )
+}
+
+## 2. One random cell-number-balanced draw
+sample_balanced_pb <- function(prep, seed = 1) {
+  set.seed(seed)
+  genes <- prep$common_genes
+  proband_mc <- list()
+  proband_host <- list()
+  proband_n <- integer()
+  for (src in prep$sources) {
+    map <- src$map
+    counts <- src$counts
+    strata <- prep$strata |>
+      dplyr::filter(source == src$source)
+    for (i in seq_len(nrow(strata))) {
+      proband <- strata$proband[i]
+      capture <- strata$capture[i]
+      mc_cells <- map$cell[map$proband == proband & map$capture == capture & map$status == "Mc"]
+      host_cells <- map$cell[map$proband == proband & map$capture == capture & map$status == "Host"]
+      n_mc <- length(mc_cells)
+      if (n_mc == 0) next
+      if (length(host_cells) < n_mc) next
+      host_sample <- sample(
+        host_cells,
+        size = n_mc,
+        replace = FALSE
+      )
+      mc_sum <- Matrix::rowSums(
+        counts[, mc_cells, drop = FALSE]
+      )
+      host_sum <- Matrix::rowSums(
+        counts[, host_sample, drop = FALSE]
+      )
+      if (is.null(proband_mc[[proband]])) {
+        proband_mc[[proband]] <- mc_sum
+        proband_host[[proband]] <- host_sum
+        proband_n[proband] <- n_mc
+      } else {
+        # Same biological proband represented in another capture/chemistry.
+        proband_mc[[proband]] <- proband_mc[[proband]] + mc_sum
+        proband_host[[proband]] <- proband_host[[proband]] + host_sum
+        proband_n[proband] <- proband_n[proband] + n_mc
+      }
+    }
+  }
+  probands <- sort(names(proband_mc))
+  pb <- do.call(
+    cbind,
+    lapply(probands, function(proband) {
+      cbind(
+        proband_host[[proband]],
+        proband_mc[[proband]]
+      )
+    })
+  )
+  meta <- do.call(
+    rbind,
+    lapply(probands, function(proband) {
+      data.frame(
+        proband = proband,
+        status = c("Host", "Mc"),
+        n_cells = proband_n[proband],
+        stringsAsFactors = FALSE
+      )
+    })
+  )
+  meta$pb_id <- paste(meta$proband, meta$status, sep = "__")
+  rownames(pb) <- genes
+  colnames(pb) <- meta$pb_id
+  list(
+    counts = pb,
+    meta = meta
+  )
+}
+
+## 3. edgeR model for each draw (model: expression ∼ proband + Mc status) 
+#and let filterByExpr() determine which genes have enough information per draw
+run_balanced_edger_once <- function(pb, min_count = 10) {
+  meta <- pb$meta
+  meta$proband <- factor(meta$proband)
+  meta$status <- factor(
+    meta$status,
+    levels = c("Host", "Mc")
+  )
+  design <- stats::model.matrix(
+    ~ proband + status,
+    data = meta
+  )
+  y <- edgeR::DGEList(
+    counts = pb$counts,
+    samples = meta
+  )
+  keep <- edgeR::filterByExpr(
+    y,
+    design = design,
+    min.count = min_count
+  )
+  if (sum(keep) == 0) return(NULL)
+  y <- y[keep, , keep.lib.sizes = FALSE]
+  y <- edgeR::calcNormFactors(y)
+  y <- edgeR::estimateDisp(
+    y,
+    design,
+    robust = TRUE
+  )
+  fit <- edgeR::glmQLFit(
+    y,
+    design,
+    robust = TRUE
+  )
+  qlf <- edgeR::glmQLFTest(
+    fit,
+    coef = "statusMc"
+  )
+  de <- edgeR::topTags(
+    qlf,
+    n = Inf,
+    sort.by = "none"
+  )$table |>
+    tibble::rownames_to_column("gene")
+  list(
+    de = de,
+    y = y,
+    design = design,
+    fit = fit,
+    qlf = qlf,
+    keep = keep
+  )
+}
+
+## 4. Repeat the random Host selection
+run_balanced_celltype <- function(
+    prep, cohort,
+    n_iter = 300,
+    min_count = 10,
+    seed = 123
+) {
+  if (prep$n_probands < 2) {
+    message(
+      prep$celltype, ": only ", prep$n_probands,
+      " Mc-positive probands; skipping formal DE."
+    )
+    return(NULL)
+  }
+  out <- vector("list", n_iter)
+  iter_info <- vector("list", n_iter)
+  for (i in seq_len(n_iter)) {
+    pb_i <- sample_balanced_pb(
+      prep,
+      seed = seed + i - 1
+    )
+    fit_i <- tryCatch(
+      run_balanced_edger_once(
+        pb_i,
+        min_count = min_count
+      ),
+      error = function(e) NULL
+    )
+    if (is.null(fit_i)) next
+    out[[i]] <- fit_i$de |>
+      dplyr::mutate(iteration = i)
+    iter_info[[i]] <- data.frame(
+      iteration = i,
+      n_genes_tested = nrow(fit_i$de)
+    )
+  }
+  de_long <- dplyr::bind_rows(out)
+  if (nrow(de_long) == 0L) {
+    message(prep$celltype, ": no successful edgeR iterations.")
+    return(NULL)
+  }
+  iter_info <- dplyr::bind_rows(iter_info)
+  n_success <- dplyr::n_distinct(de_long$iteration)
+  summary <- de_long |>
+    dplyr::group_by(gene) |>
+    dplyr::summarise(
+      n_tested = dplyr::n(),
+      pct_tested = n_tested / n_success * 100,
+      median_logFC = stats::median(logFC),
+      mean_logFC = mean(logFC),
+      logFC_lo = stats::quantile(logFC, 0.025),
+      logFC_hi = stats::quantile(logFC, 0.975),
+      pct_logFC_up = mean(logFC > 0) * 100,
+      pct_logFC_down = mean(logFC < 0) * 100,
+      direction_consistency = pmax(pct_logFC_up, pct_logFC_down),
+      median_PValue = stats::median(PValue),
+      median_FDR = stats::median(FDR),
+      # Among iterations in which this gene was actually testable
+      pct_FDR05_tested = mean(FDR < 0.05) * 100,
+      # Across ALL successful Host-resampling iterations
+      pct_FDR05_all = sum(FDR < 0.05) / n_success * 100,
+      .groups = "drop"
+    ) |>
+    dplyr::mutate(
+      cohort = cohort,
+      celltype = prep$celltype,
+      n_probands = prep$n_probands,
+      total_Mc = prep$total_Mc,
+      direction = dplyr::if_else(
+        median_logFC > 0,
+        "Higher in Mc",
+        "Lower in Mc"
+      ),
+      robust_score =
+        abs(median_logFC) *
+        direction_consistency / 100 *
+        pct_tested / 100
+    ) |>
+    dplyr::arrange(dplyr::desc(robust_score))
+  list(
+    summary = summary,
+    de_long = de_long,
+    iteration_info = iter_info,
+    prep = prep
+  )
+}
+
+## 5. Run an entire cohort
+run_viewmastr_balanced_cohort <- function(
+    seu_list, dataset_names,
+    proband_vars, capture_vars,
+    celltypes, cohort,
+    n_iter = 300,
+    min_count = 10,
+    seed = 123
+) {
+  results <- stats::setNames(
+    vector("list", length(celltypes)),
+    celltypes
+  )
+  for (i in seq_along(celltypes)) {
+    ct <- celltypes[i]
+    message(
+      "[", cohort, "] ", ct,
+      " (", i, "/", length(celltypes), ")"
+    )
+    prep <- prepare_viewmastr_balanced(
+      seu_list = seu_list,
+      dataset_names = dataset_names,
+      proband_vars = proband_vars,
+      capture_vars = capture_vars,
+      celltype = ct
+    )
+    results[[ct]] <- run_balanced_celltype(
+      prep,
+      cohort = cohort,
+      n_iter = n_iter,
+      min_count = min_count,
+      seed = seed + i * 1000
+    )
+    rm(prep)
+    gc()
+  }
+  summary <- dplyr::bind_rows(
+    lapply(results, function(x) {
+      if (is.null(x)) return(NULL)
+      x$summary
+    })
+  )
+  list(
+    results = results,
+    summary = summary
+  )
+}
+
+### HEALTHY
+res_sup_HLT <- run_viewmastr_balanced_cohort(
+  seu_list = list(brain),
+  dataset_names = "Healthy",
+  proband_vars = "BRE_id",
+  capture_vars = "BRE_id",
+  celltypes = hlt_celltypes,
+  cohort = "Healthy",
+  n_iter = 300,
+  seed = 123
+)
+
+### BRE (preserve the 3′/5′ and individual-capture structure)
+res_sup_BRE <- run_viewmastr_balanced_cohort(
+  seu_list = list(se3_mrg, se5_mrg),
+  dataset_names = c("3prime", "5prime"),
+  proband_vars = c("patient_age", "patient_age"),
+  capture_vars = c("patient", "patient"),
+  celltypes = bre_celltypes,
+  cohort = "Epilepsy",
+  n_iter = 300,
+  seed = 456
+)
+
+sup_de <- dplyr::bind_rows(
+  res_sup_HLT$summary,
+  res_sup_BRE$summary
+)
+
+# inspect
+sup_de |>
+  dplyr::distinct(
+    cohort, celltype, n_probands, total_Mc
+  ) |>
+  dplyr::arrange(cohort, dplyr::desc(n_probands)) |>
+  print(width = Inf)
+
+## Visualization: a supervised-DE dotplot
+pct_test <- 70 # % of random balanced Host selections with enough expression in the paired pseudobulks for edgeR::filterByExpr() to retain the gene
+directional_cons <- 60 #a gene only has to have ≥ % directional consistency somewhere to get into plot_genes
+top_g <- 20 # for each cohort × cell type, keep the top `n` genes by robust_score
+plot_genes <- sup_de |>
+  dplyr::filter(
+    pct_tested >= pct_test,
+    direction_consistency >= directional_cons
+  ) |>
+  dplyr::group_by(cohort, celltype) |>
+  dplyr::slice_max(
+    robust_score,
+    n = top_g,
+    with_ties = FALSE
+  ) |>
+  dplyr::ungroup() |>
+  dplyr::pull(gene) |>
+  unique()
+
+plot_df <- sup_de |>
+  dplyr::filter(
+    gene %in% plot_genes,
+    pct_tested >= pct_test
+  )
+
+p_sup <- ggplot2::ggplot(
+  plot_df,
+  ggplot2::aes(
+    x = celltype,
+    y = gene
+  )
+) +
+  ggplot2::geom_point(
+    ggplot2::aes(
+      size = direction_consistency,
+      fill = median_logFC
+    ),
+    shape = 21,
+    colour = "grey30",
+    stroke = 0.3
+  ) +
+  ggplot2::scale_fill_gradient2(
+    low = "royalblue3",
+    mid = "white",
+    high = "firebrick3",
+    midpoint = 0,
+    name = "Median logFC\n(Mc vs host)"
+  ) +
+  ggplot2::scale_size_continuous(
+    range = c(1.5, 6),
+    limits = c(50, 100),
+    name = "Directional\nconsistency (%)"
+  ) +
+  ggplot2::facet_grid(
+    . ~ cohort,
+    scales = "free_x",
+    space = "free_x"
+  ) +
+  ggplot2::labs(
+    x = NULL,
+    y = NULL
+  ) +
+  ggplot2::theme_classic(base_size = 10) +
+  ggplot2::theme(
+    axis.text.x = ggplot2::element_text(
+      angle = 45,
+      hjust = 1
+    ),
+    strip.background = ggplot2::element_blank(),
+    strip.text = ggplot2::element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+p_sup # 9 x 5.6 in
+# A large dark-red point indicates consistently higher expression in Mc nuclei across the balanced host resamples.
+
+ggplot2::ggsave(
+  file.path(FIG_DIR, "viewmastr_cell_balanced_DE.pdf"),
+  p_sup,
+  width = 9,
+  height = 5.6
+)
+```
+
+## Code to create Figure 2C: label-agnostic matched-neighbor expression analysis
+
+Each Mc nucleus is matched to its 30 nearest host nuclei from the same capture in the first 30 expression-derived principal components. To preserve the working analysis, multiple same-chemistry captures are combined within proband in proportion to their Mc-cell counts, after which available 3′ and 5′ chemistry-level estimates are averaged equally. Results are then summarized across probands.
+
+```{r figure_2c_matched_neighbor_expression, eval=params$run_downstream_analyses}
+nearest_host_neighbors <- function(
+    seu,
+    mc_var = "Mc_cellector",
+    sample_var,
+    celltype_var,
+    reduction = "pca",
+    dims = 1:30,
+    k = 30
+) {
+  stopifnot(
+    mc_var %in% colnames(seu[[]]),
+    sample_var %in% colnames(seu[[]]),
+    celltype_var %in% colnames(seu[[]]),
+    reduction %in% names(seu@reductions)
+  )
+  if (!requireNamespace("RANN", quietly = TRUE)) {
+    stop("Package 'RANN' is required. Install with install.packages('RANN').")
+  }
+  emb <- Seurat::Embeddings(seu, reduction = reduction)[, dims, drop = FALSE]
+  meta <- seu[[]]
+  meta$cell <- rownames(meta)
+  # Exclude samples with missing sample IDs
+  samples <- unique(meta[[sample_var]][!is.na(meta[[sample_var]])])
+  out <- lapply(samples, function(samp) {
+    cells_samp <- meta$cell[!is.na(meta[[sample_var]]) & meta[[sample_var]] == samp]
+    # Only use cells represented in the selected reduction
+    cells_samp <- intersect(cells_samp, rownames(emb))
+    mc_status <- meta[cells_samp, mc_var]
+    # Explicitly exclude cells with unknown Mc status
+    mc_cells <- cells_samp[!is.na(mc_status) & mc_status == 0]
+    host_cells <- cells_samp[!is.na(mc_status) & mc_status == 1]
+    if (length(mc_cells) == 0 || length(host_cells) == 0) return(NULL)
+    k_use <- min(k, length(host_cells))
+    #For each Mc cell, the k nearest Host cells are identified by Euclidean distance across the first 30 PCA dimensions
+    nn <- RANN::nn2(
+      data = emb[host_cells, , drop = FALSE],
+      query = emb[mc_cells, , drop = FALSE],
+      k = k_use
+    )
+    do.call(rbind, lapply(seq_along(mc_cells), function(i) {
+      idx <- nn$nn.idx[i, ]
+      host_nn <- host_cells[idx]
+      data.frame(
+        sample = samp,
+        Mc_cell = mc_cells[i],
+        rank = seq_len(k_use),
+        host_cell = host_nn,
+        distance = nn$nn.dists[i, ],
+        host_celltype = as.character(meta[host_nn, celltype_var]),
+        stringsAsFactors = FALSE
+      )
+    }))
+  })
+  out <- do.call(rbind, out)
+  rownames(out) <- NULL
+  out
+}
+nn_se3 <- nearest_host_neighbors(
+  se3_mrg,
+  sample_var = "BRE_id",
+  celltype_var = "viewmastR_pred",
+  k = 30
+)
+
+nn_se5 <- nearest_host_neighbors(
+  se5_mrg,
+  sample_var = "BRE_id",
+  celltype_var = "viewmastR_pred",
+  k = 30
+)
+
+nn_brain <- nearest_host_neighbors(
+  brain,
+  sample_var = "BRE_id",
+  celltype_var = "viewmastR_pred",
+  k = 30
+)
+
+## Function to calculate matched expression differences
+matched_expression_deltas <- function(
+    seu,
+    nn,
+    assay = "RNA",
+    layer = "data",
+    k = 30,
+    replicate_var = NULL,
+    min_detected_cells = 3
+) {
+  if (!requireNamespace("Matrix", quietly = TRUE)) stop("Package 'Matrix' is required.")
+  # Keep the requested nearest host neighbors for each Mc cell.
+  nn_use <- nn |>
+    dplyr::filter(rank <= k) |>
+    dplyr::distinct(Mc_cell, host_cell, .keep_all = TRUE)
+  mc_info <- nn_use |>
+    dplyr::distinct(Mc_cell, sample)
+  mc_cells <- mc_info$Mc_cell
+  host_cells <- unique(nn_use$host_cell)
+  needed_cells <- unique(c(mc_cells, host_cells))
+  # Get normalized RNA expression.
+  layers <- SeuratObject::Layers(seu[[assay]])
+  if (!layer %in% layers) {
+    stop(
+      "Layer '", layer, "' was not found in assay '", assay, "'.\n",
+      "Available layers: ", paste(layers, collapse = ", ")
+    )
+  }
+  expr <- SeuratObject::LayerData(seu, assay = assay, layer = layer)
+  missing_cells <- setdiff(needed_cells, colnames(expr))
+  if (length(missing_cells) > 0) {
+    stop(length(missing_cells), " required cells are absent from the expression layer.")
+  }
+  # Only retain cells needed for this analysis.
+  expr <- expr[, needed_cells, drop = FALSE]
+  # Drop genes with essentially no information in the matched dataset.
+  detected <- Matrix::rowSums(expr > 0)
+  keep_gene <- detected >= min_detected_cells
+  expr <- expr[keep_gene, , drop = FALSE]
+  detected <- detected[keep_gene]
+  # Build sparse host-neighbor weight matrix:
+  # columns = Mc cells; rows = unique matched host cells.
+  n_neighbors <- table(nn_use$Mc_cell)
+  W <- Matrix::sparseMatrix(
+    i = match(nn_use$host_cell, host_cells),
+    j = match(nn_use$Mc_cell, mc_cells),
+    x = 1 / as.numeric(n_neighbors[nn_use$Mc_cell]),
+    dims = c(length(host_cells), length(mc_cells)),
+    dimnames = list(host_cells, mc_cells)
+  )
+  # Mean normalized expression of the matched host neighborhood.
+  host_mean <- expr[, host_cells, drop = FALSE] %*% W
+  mc_expr <- expr[, mc_cells, drop = FALSE]
+  # Per-Mc-cell expression difference.
+  delta <- mc_expr - host_mean
+  # Biological replicate ID.
+  meta <- seu[[]]
+  if (is.null(replicate_var)) {
+    replicate_id <- mc_info$sample
+  } else {
+    if (!replicate_var %in% colnames(meta)) stop("replicate_var '", replicate_var, "' was not found in the Seurat metadata.")
+    replicate_id <- as.character(meta[mc_cells, replicate_var])
+  }
+  if (anyNA(replicate_id)) stop("Some Mc cells have NA replicate IDs.")
+  replicate_levels <- unique(replicate_id)
+  n_mc_rep <- table(replicate_id)
+  # Average Mc-host differences within each biological replicate.
+  A <- Matrix::sparseMatrix(
+    i = seq_along(mc_cells),
+    j = match(replicate_id, replicate_levels),
+    x = 1 / as.numeric(n_mc_rep[replicate_id]),
+    dims = c(length(mc_cells), length(replicate_levels)),
+    dimnames = list(mc_cells, replicate_levels)
+  )
+  mc_rep <- mc_expr %*% A
+  host_rep <- host_mean %*% A
+  delta_rep <- delta %*% A
+  # Small enough to make dense: genes × biological replicates.
+  delta_rep_dense <- as.matrix(delta_rep)
+  mc_rep_dense <- as.matrix(mc_rep)
+  host_rep_dense <- as.matrix(host_rep)
+  gene_summary <- data.frame(
+    gene = rownames(delta_rep_dense),
+    mean_delta = rowMeans(delta_rep_dense),
+    median_delta = apply(delta_rep_dense, 1, stats::median),
+    pct_replicates_up = rowMeans(delta_rep_dense > 0) * 100,
+    pct_replicates_down = rowMeans(delta_rep_dense < 0) * 100,
+    mean_Mc_expression = rowMeans(mc_rep_dense),
+    mean_host_expression = rowMeans(host_rep_dense),
+    detected_cells = as.integer(detected),
+    n_replicates = ncol(delta_rep_dense),
+    stringsAsFactors = FALSE
+  )
+  gene_summary <- gene_summary |>
+    dplyr::arrange(dplyr::desc(median_delta))
+  replicate_info <- data.frame(
+    replicate = replicate_levels,
+    n_Mc = as.integer(n_mc_rep[replicate_levels]),
+    stringsAsFactors = FALSE
+  )
+  list(
+    cell_delta = delta,
+    replicate_delta = delta_rep,
+    replicate_Mc = mc_rep,
+    replicate_host = host_rep,
+    gene_summary = gene_summary,
+    replicate_info = replicate_info
+  )
+}
+
+## run on the 3 datasets
+res_se3 <- matched_expression_deltas(
+  se3_mrg,
+  nn = nn_se3,
+  k = 30,
+  replicate_var = "patient_age" 
+)
+
+res_se5 <- matched_expression_deltas(
+  se5_mrg,
+  nn = nn_se5,
+  k = 30,
+  replicate_var = "patient_age"
+)
+
+res_brain <- matched_expression_deltas(
+  brain,
+  nn = nn_brain,
+  k = 30
+)
+
+res_se3$replicate_info
+res_se5$replicate_info
+res_brain$replicate_info
+
+## combine se3 and se5 for a unified Epilepsy dataset
+combine_matched_results <- function(
+    res_list,
+    dataset_names,
+    combine_repeats = c("equal_capture", "mc_weighted")
+) {
+  combine_repeats <- match.arg(combine_repeats)
+  stopifnot(
+    length(res_list) == length(dataset_names),
+    all(vapply(res_list, function(x) {
+      all(c("replicate_delta", "replicate_info") %in% names(x))
+    }, logical(1)))
+  )
+  # Use genes represented in every dataset.
+  common_genes <- Reduce(
+    intersect,
+    lapply(res_list, function(x) rownames(x$replicate_delta))
+  )
+  capture_mats <- vector("list", length(res_list))
+  capture_info <- vector("list", length(res_list))
+  for (i in seq_along(res_list)) {
+    res <- res_list[[i]]
+    d <- as.matrix(res$replicate_delta[common_genes, , drop = FALSE])
+    info <- res$replicate_info |>
+      dplyr::mutate(
+        dataset = dataset_names[i],
+        capture_id = paste(dataset, replicate, sep = "__")
+      )
+    # Ensure matrix columns correspond to replicate_info.
+    d <- d[, info$replicate, drop = FALSE]
+    colnames(d) <- info$capture_id
+    capture_mats[[i]] <- d
+    capture_info[[i]] <- info
+  }
+  capture_delta <- do.call(cbind, capture_mats)
+  capture_info <- dplyr::bind_rows(capture_info)
+  probands <- unique(capture_info$replicate)
+  proband_delta <- vapply(probands, function(proband) {
+    idx <- which(capture_info$replicate == proband)
+    if (length(idx) == 1) return(capture_delta[, idx])
+    if (combine_repeats == "equal_capture") return(rowMeans(capture_delta[, idx, drop = FALSE]))
+    w <- capture_info$n_Mc[idx]
+    as.numeric(capture_delta[, idx, drop = FALSE] %*% (w / sum(w)))
+  }, FUN.VALUE = numeric(length(common_genes)))
+  rownames(proband_delta) <- common_genes
+  colnames(proband_delta) <- probands
+  # Information retained at the biological-proband level.
+  proband_info <- capture_info |>
+    dplyr::group_by(replicate) |>
+    dplyr::summarise(
+      n_Mc = sum(n_Mc),
+      n_captures = dplyr::n(),
+      datasets = paste(dataset, collapse = " + "),
+      .groups = "drop"
+    )
+  gene_summary <- data.frame(
+    gene = rownames(proband_delta),
+    mean_delta = rowMeans(proband_delta),
+    median_delta = apply(proband_delta, 1, stats::median),
+    pct_replicates_up = rowMeans(proband_delta > 0) * 100,
+    pct_replicates_down = rowMeans(proband_delta < 0) * 100,
+    n_replicates = ncol(proband_delta),
+    stringsAsFactors = FALSE
+  ) |>
+    dplyr::arrange(dplyr::desc(median_delta))
+  list(
+    capture_delta = capture_delta,
+    proband_delta = proband_delta,
+    replicate_delta = proband_delta,  # convenient for our downstream functions
+    capture_info = capture_info,
+    replicate_info = proband_info,
+    gene_summary = gene_summary
+  )
+}
+
+res_BRE <- combine_matched_results(
+  res_list = list(res_se3, res_se5),
+  dataset_names = c("3prime", "5prime"),
+  combine_repeats = "equal_capture"
+)
+
+res_BRE$replicate_info
+res_brain$replicate_info
+
+## Test the proband-level matched deltas
+summarize_matched_discovery <- function(res, cohort, min_nonzero = 3) {
+  d <- as.matrix(res$replicate_delta)
+  stat_list <- lapply(seq_len(nrow(d)), function(i) {
+    x <- d[i, ]
+    x <- x[is.finite(x)]
+    n_nonzero <- sum(x != 0)
+    p <- if (n_nonzero >= min_nonzero) {
+      suppressWarnings(
+        tryCatch(
+          stats::wilcox.test(x, mu = 0, exact = FALSE, correct = FALSE)$p.value,
+          error = function(e) NA_real_
+        )
+      )
+    } else NA_real_
+    data.frame(
+      gene = rownames(d)[i],
+      mean_delta = mean(x),
+      median_delta = stats::median(x),
+      pct_up = mean(x > 0) * 100,
+      pct_down = mean(x < 0) * 100,
+      n_replicates = length(x),
+      n_nonzero = n_nonzero,
+      p_value = p,
+      stringsAsFactors = FALSE
+    )
+  })
+  dplyr::bind_rows(stat_list) |>
+    dplyr::mutate(
+      FDR = stats::p.adjust(p_value, method = "BH"),
+      consistency = pmax(pct_up, pct_down),
+      cohort = cohort
+    )
+}
+
+stats_HLT <- summarize_matched_discovery(
+  res_brain,
+  cohort = "Healthy",
+  min_nonzero = 5
+)
+
+stats_BRE <- summarize_matched_discovery(
+  res_BRE,
+  cohort = "Epilepsy",
+  min_nonzero = 3
+)
+
+## Join the two discovery arms
+disc <- stats_HLT |>
+  dplyr::select(
+    gene,
+    median_HLT = median_delta,
+    mean_HLT = mean_delta,
+    pct_up_HLT = pct_up,
+    pct_down_HLT = pct_down,
+    p_HLT = p_value,
+    FDR_HLT = FDR
+  ) |>
+  dplyr::inner_join(
+    stats_BRE |>
+      dplyr::select(
+        gene,
+        median_BRE = median_delta,
+        mean_BRE = mean_delta,
+        pct_up_BRE = pct_up,
+        pct_down_BRE = pct_down,
+        p_BRE = p_value,
+        FDR_BRE = FDR
+      ),
+    by = "gene"
+  )
+
+disc <- disc |>
+  dplyr::mutate(
+    hlt_call = dplyr::case_when(
+      median_HLT > 0 & pct_up_HLT >= 80 ~ "up",
+      median_HLT < 0 & pct_down_HLT >= 80 ~ "down",
+      TRUE ~ "neutral"
+    ),
+    bre_call = dplyr::case_when(
+      median_BRE > 0 & pct_up_BRE >= 80 ~ "up",
+      median_BRE < 0 & pct_down_BRE >= 80 ~ "down",
+      TRUE ~ "neutral"
+    )
+  )
+
+disc <- disc |>
+  dplyr::mutate(
+    concordance = dplyr::case_when(
+      hlt_call == "up" & bre_call == "up" ~ "Higher in Mc (both)",
+      hlt_call == "down" & bre_call == "down" ~ "Lower in Mc (both)",
+      hlt_call == "up" & bre_call == "neutral" ~ "Higher in Mc (Healthy only)",
+      hlt_call == "down" & bre_call == "neutral" ~ "Lower in Mc (Healthy only)",
+      hlt_call == "neutral" & bre_call == "up" ~ "Higher in Mc (Epilepsy only)",
+      hlt_call == "neutral" & bre_call == "down" ~ "Lower in Mc (Epilepsy only)",
+      hlt_call == "up" & bre_call == "down" ~ "Higher in Mc (Healthy), lower in Mc (Epilepsy)",
+      hlt_call == "down" & bre_call == "up" ~ "Lower in Mc (Healthy), higher in Mc (Epilepsy)",
+      TRUE ~ "Other"
+    ),
+    # Requires a reasonably large effect in BOTH cohorts.
+    joint_effect = pmin(abs(median_HLT), abs(median_BRE)),
+    label_score = abs(median_HLT) + abs(median_BRE)
+  )
+
+## Plot
+cols_conc <- c(
+  "Higher in Mc (both)" = "#E31A1C",
+  "Lower in Mc (both)" = "dodgerblue2",
+  "Higher in Mc (Healthy only)" = "#FB9A99",
+  "Lower in Mc (Healthy only)" = "green4",
+  "Higher in Mc (Epilepsy only)" = "#FF7F00",
+  "Lower in Mc (Epilepsy only)" = "#6A3D9A",
+  "Higher in Mc (Healthy), lower in Mc (Epilepsy)" = "maroon",
+  "Lower in Mc (Healthy), higher in Mc (Epilepsy)" = "darkturquoise",
+  "Other" = "grey25"
+)
+
+lab_genes <- disc |>
+  dplyr::filter(
+    concordance != "Other",
+    is.finite(median_HLT),
+    is.finite(median_BRE),
+    is.finite(label_score)
+  ) |>
+  dplyr::arrange(dplyr::desc(label_score)) |>
+  dplyr::slice_head(n = 50)
+lab_genes |> dplyr::select(gene, median_HLT, median_BRE, concordance, label_score)
+
+p_disc <- ggplot2::ggplot(
+  disc,
+  ggplot2::aes(x = median_HLT, y = median_BRE)
+) +
+  ggplot2::geom_hline(yintercept = 0, linetype = "dashed", linewidth = 0.3) +
+  ggplot2::geom_vline(xintercept = 0, linetype = "dashed", linewidth = 0.3) +
+  ggplot2::geom_abline(
+    intercept = 0, slope = 1,
+    linetype = "dotted", linewidth = 0.3
+  ) +
+  # Background genes
+  ggplot2::geom_point(
+    data = disc |> dplyr::filter(concordance == "Other"),
+    ggplot2::aes(color = concordance),
+    size = 1,
+    alpha = 0.25
+  ) +
+  # Highlighted classes
+  ggplot2::geom_point(
+    data = disc |> dplyr::filter(concordance != "Other"),
+    ggplot2::aes(color = concordance),
+    size = 1.25,
+    alpha = 0.25
+  ) +
+  ggplot2::scale_color_manual(values = cols_conc) +
+  ggplot2::labs(
+    x = "Healthy: median matched Δ expression",
+    y = "Epilepsy: median matched Δ expression",
+    color = NULL
+  ) +
+  ggplot2::theme_classic(base_size = 10) +
+  ggplot2::theme(legend.position = "bottom") +
+  ggrepel::geom_text_repel(
+    data = lab_genes,
+    ggplot2::aes(label = gene, color = concordance),
+    size = 3,
+    box.padding = 0.3,
+    point.padding = 0.2,
+    max.overlaps = Inf,
+    min.segment.length = 0,
+    segment.color = "grey60",
+    show.legend = FALSE
+  )
+
+p_disc_marg <- ggExtra::ggMarginal(
+  p_disc,
+  type = "density",
+  margins = "both",
+  size = 5,
+  fill = "grey75",
+  colour = "grey35",
+  alpha = 0.6
+)
+
+p_disc_marg
+ggplot2::ggsave(
+  file.path(FIG_DIR, "Mc_matched_expression_discovery.pdf"),
+  p_disc_marg,
+  width =6,
+  height = 6
+)
+
+## some checks and summaries
+
+disc |> dplyr::count(concordance,  sort = TRUE)
+disc |>
+  dplyr::filter(concordance != "Other") |>
+  dplyr::arrange(dplyr::desc(joint_effect)) |>
+  dplyr::select(
+    gene,
+    median_HLT, pct_up_HLT, pct_down_HLT, FDR_HLT,
+    median_BRE, pct_up_BRE, pct_down_BRE, FDR_BRE
+  ) #|> print(n = 50)
+
+disc |>
+  dplyr::summarise(
+    n_genes = dplyr::n(),
+    n_lower_HLT = sum(median_HLT < 0, na.rm = TRUE),
+    n_higher_HLT = sum(median_HLT > 0, na.rm = TRUE),
+    pct_lower_HLT = mean(median_HLT < 0, na.rm = TRUE) * 100,
+    pct_higher_HLT = mean(median_HLT > 0, na.rm = TRUE) * 100,
+    n_lower_BRE = sum(median_BRE < 0, na.rm = TRUE),
+    n_higher_BRE = sum(median_BRE > 0, na.rm = TRUE),
+    pct_lower_BRE = mean(median_BRE < 0, na.rm = TRUE) * 100,
+    pct_higher_BRE = mean(median_BRE > 0, na.rm = TRUE) * 100
+  )
+
+disc |>
+  dplyr::count(concordance) |>
+  dplyr::mutate(
+    pct = n / sum(n) * 100
+  ) |>
+  dplyr::arrange(dplyr::desc(n))
+```
+
+## Code to create Supplementary Figure S5: Hallmark gene-set enrichment
+
+```{r supplementary_figure_s5_hallmark_gsea, eval=params$run_downstream_analyses}
+#### GSEA/pathways
+
+rank_HLT <- stats::setNames(disc$mean_HLT, disc$gene)
+rank_HLT <- sort(rank_HLT, decreasing = TRUE)
+rank_BRE <- stats::setNames(disc$mean_BRE, disc$gene)
+rank_BRE <- sort(rank_BRE, decreasing = TRUE)
+# Remove duplicated gene names if any
+rank_HLT <- rank_HLT[!duplicated(names(rank_HLT))]
+rank_BRE <- rank_BRE[!duplicated(names(rank_BRE))]
+
+# Hallmark gene sets
+msig_h <- msigdbr::msigdbr(
+  species = "Homo sapiens",
+  collection = "H"
+)
+
+hallmark <- split(msig_h$gene_symbol, msig_h$gs_name)
+
+# Make sure rankings are clean and decreasing
+rank_HLT <- rank_HLT[is.finite(rank_HLT) & !duplicated(names(rank_HLT))]
+rank_HLT <- sort(rank_HLT, decreasing = TRUE)
+rank_BRE <- rank_BRE[is.finite(rank_BRE) & !duplicated(names(rank_BRE))]
+rank_BRE <- sort(rank_BRE, decreasing = TRUE)
+set.seed(123)
+gsea_HLT <- fgsea::fgseaMultilevel(
+  pathways = hallmark,
+  stats = rank_HLT,
+  minSize = 15,
+  maxSize = 500 #fgsea package documentation recommends keeping maximum pathway size around 500
+)
+gsea_BRE <- fgsea::fgseaMultilevel(
+  pathways = hallmark,
+  stats = rank_BRE,
+  minSize = 15,
+  maxSize = 500
+)
+
+##clean the names and inspect
+gsea_HLT <- gsea_HLT |>
+  dplyr::mutate(
+    cohort = "Healthy",
+    pathway = sub("^HALLMARK_", "", pathway),
+    pathway = gsub("_", " ", pathway)
+  ) |>
+  dplyr::arrange(padj)
+
+gsea_BRE <- gsea_BRE |>
+  dplyr::mutate(
+    cohort = "Epilepsy",
+    pathway = sub("^HALLMARK_", "", pathway),
+    pathway = gsub("_", " ", pathway)
+  ) |>
+  dplyr::arrange(padj)
+
+gsea_HLT |> dplyr::select(pathway, NES, pval, padj, size) 
+gsea_BRE |> dplyr::select(pathway, NES, pval, padj, size) 
+
+# Normalized Enrichment Score.
+# NES > 0: pathway genes tend toward higher expression in Mc relative to their matched host neighbors.
+# NES < 0: pathway genes tend toward lower expression in Mc.
+# padj: enrichment significance after testing the Hallmark collection.
+# leadingEdge: the genes actually driving that enrichment. fgsea explicitly returns these along with NES and pathway size
+
+##Join the Healthy and Epilepsy NES values
+gsea_comp <- gsea_HLT |>
+  dplyr::select(pathway, NES_HLT = NES, padj_HLT = padj) |>
+  dplyr::inner_join(
+    gsea_BRE |>
+      dplyr::select(pathway, NES_BRE = NES, padj_BRE = padj),
+    by = "pathway"
+  ) |>
+  dplyr::mutate(
+    sig = dplyr::case_when(
+      padj_HLT < 0.05 | padj_BRE < 0.05 ~ "FDR < 0.05", #False Discovery Rate.
+      padj_HLT < 0.10 | padj_BRE < 0.10 ~ "FDR < 0.10",
+      TRUE ~ "FDR ≥ 0.10"
+    )
+  ) |>
+  dplyr::mutate(
+    delta_NES = NES_BRE - NES_HLT
+  )
+
+gsea_comp |>
+  dplyr::arrange(dplyr::desc(abs(delta_NES))) |>
+  dplyr::select(pathway, NES_HLT, NES_BRE, delta_NES, padj_HLT, padj_BRE) |>
+  dplyr::slice_head(n = 10)
+## ΔNES: which transcriptional programs associated with Mc cells are conserved versus reprogrammed in epilepsy
+
+## Plot
+supfig5 <- ggplot2::ggplot(
+  gsea_comp,
+  ggplot2::aes(x = NES_HLT, y = NES_BRE)
+) +
+  ggplot2::geom_hline(yintercept = 0, linetype = "dashed", linewidth = 0.3) +
+  ggplot2::geom_vline(xintercept = 0, linetype = "dashed", linewidth = 0.3) +
+  ggplot2::geom_abline(intercept = 0, slope = 1, linetype = "dotted", linewidth = 0.3) +
+  ggplot2::geom_point(
+    ggplot2::aes(color = sig),
+    size = 2.5,
+    alpha = 0.85
+  ) +
+  ggrepel::geom_text_repel(
+    data = gsea_comp |>
+      dplyr::filter(padj_HLT < 0.5 | padj_BRE < 0.5),
+    ggplot2::aes(label = pathway, color = sig),
+    size = 3,
+    show.legend = FALSE,
+    max.overlaps = Inf
+  ) +
+  ggplot2::scale_color_manual(
+    values = c(
+      "FDR < 0.05" = "firebrick3",
+      "FDR < 0.10" = "forestgreen",
+      #"Epilepsy only" = "orange3",
+      "FDR ≥ 0.10" = "grey65"
+    )
+  ) +
+  ggplot2::labs(
+    x = "Healthy Mc vs matched host: NES",
+    y = "Epilepsy Mc vs matched host: NES",
+    color = NULL
+  ) +
+  ggplot2::theme_classic()
+
+ggplot2::ggsave(
+  file.path(FIG_DIR, "hallmark_gsea_Mc_v_matched_hosts.pdf"),
+  supfig5,
+  width = 6,
+  height = 5
+)
+```
+
+## Code to create Supplementary Figure S7: total UMI counts in Mc and host nuclei
+
+```{r supplementary_figure_s7_umi_counts, eval=params$run_downstream_analyses}
+make_umi_frame <- function(seu, dataset) {
+  seu[[]] |>
+    tibble::rownames_to_column("cell") |>
+    dplyr::transmute(
+      cell,
+      dataset = dataset,
+      Mc_status = dplyr::case_when(
+        as.character(Mc_cellector) == "0" ~ "Mc",
+        as.character(Mc_cellector) == "1" ~ "Host",
+        TRUE ~ NA_character_
+      ),
+      log10_UMI = log10(nCount_RNA)
+    ) |>
+    dplyr::filter(!is.na(Mc_status))
+}
+
+umi_data <- dplyr::bind_rows(
+  make_umi_frame(se3_mrg, "BRE 3′"),
+  make_umi_frame(se5_mrg, "BRE 5′"),
+  make_umi_frame(brain, "Controls")
+)
+umi_data$Mc_status <- factor(umi_data$Mc_status, levels = c("Host", "Mc"))
+
+supfig7 <- ggplot(umi_data, aes(x = Mc_status, y = log10_UMI, fill = Mc_status)) +
+  geom_violin(trim = FALSE, scale = "width") +
+  facet_grid(~ dataset, scales = "free_x") +
+  scale_fill_manual(values = c(Host = "grey70", Mc = "red")) +
+  labs(x = NULL, y = "log10 total UMI count", fill = NULL) +
+  theme_classic() +
+  theme(legend.position = "none")
+
+supfig7
+ggplot2::ggsave(
+  file.path(FIG_DIR, "LogUMI_counts_Mc_v_host.pdf"),
+  supfig7,
+  width = 5,
+  height = 4
+)
+```
+
+# Mc abundance, cell-type distribution, and age (Figure 3)
+
+## Code to create Supplementary Figure S6 and Figure 3A: epilepsy capture- and proband-level profiles
+
+```{r supplementary_s6_and_figure_3a_bre_abundance, eval=params$run_downstream_analyses}
+#### Capture-level Mc abundance and cell-type composition ####
+
+samps <- c("JW12", "JW13", "JW14", "JW17", "JW23", "JW40", "JW42", "JW42b", 
+           "JW44", "JW44b", "JW7", "5JW12", "5JW23", "5JW42", "5JW51")
+names(samps) <- c(rep("se3_mrg", 11), rep("se5_mrg", 4))
+bre_capture_counts <- pbmcapply::pbmclapply(1:15, function(j) {
+  sub_seu <- subset(x = get(names(samps)[j]), idents = samps[j])
+  dt <- table(sub_seu$Mc_cellector, sub_seu$viewmastR_pred) %>% as.data.frame.matrix()
+  dt[setdiff(sort(unique(ref$subclass_label)), colnames(dt))] <- 0
+  dt <- dt[, sort(colnames(dt))]
+  mc_labels <- as.character(sub_seu$Mc_cellector)
+  n_mc <- sum(mc_labels == "0", na.rm = TRUE)
+  # Preserve the working analysis denominator: all QC nuclei in the capture.
+  n_total <- length(mc_labels)
+  if (n_total == 0L) stop("No nuclei were found in this capture.")
+  celltype_names <- colnames(dt)
+  if ("0" %in% rownames(dt)) {
+    dt <- dt["0", , drop = FALSE]
+  } else {
+    dt <- as.data.frame(matrix(
+      0,
+      nrow = 1L,
+      ncol = length(celltype_names),
+      dimnames = list("0", celltype_names)
+    ))
+  }
+  dt$NotDetected <- as.integer(n_mc == 0L)
+  dt$Mc_prop_cellector <- n_mc / n_total
+  dt$samp <- unique(sub_seu$tissue)
+  dt$samp_age <- unique(sub_seu$patient_age)
+  dt$Mc_cells <- n_mc
+  dt$total_cells <- n_total
+  rownames(dt) <- NULL
+  return(dt)
+}, mc.cores = parallel::detectCores())
+bre_capture_counts <- do.call("rbind", bre_capture_counts)
+rownames(bre_capture_counts) <- bre_capture_counts$samp
+bre_capture_counts$MMc_prop_qPCR <- NA
+qpcr_index <- match(qpcr$ID, rownames(bre_capture_counts))
+qpcr_matched <- !is.na(qpcr_index)
+bre_capture_counts$MMc_prop_qPCR[qpcr_index[qpcr_matched]] <- qpcr$MMc_prop_qPCR[qpcr_matched]
+bre_capture_counts<- bre_capture_counts[order(bre_capture_counts$MMc_prop_qPCR),]
+bre_capture_counts<- bre_capture_counts[order(bre_capture_counts$Mc_prop_cellector),]
+bre_capture_counts$sort <- 1:nrow(bre_capture_counts) # necessary for the scatter pie plot below
+bre_capture_counts$sort <- bre_capture_counts$sort/3 # scaling for the scatter pie plot below
+# include the not detected into the color palette
+bmcols.plus <- c(bmcols, "black")
+names(bmcols.plus) <- c(names(bmcols), "NotDetected")
+eps <- 1e-6 # epsilon to handle log10 of zeros
+supfig6A <- ggplot() + 
+  geom_scatterpie(aes(x=sort, y=log10(Mc_prop_cellector +eps), group=samp, r = .19), alpha = 1,
+                  data=bre_capture_counts, cols=names(bmcols.plus), color=NA, legend_name = "Mc_by_cellector") + 
+  scale_fill_manual(values=bmcols.plus) +
+  # to trick the scatterpie with a discrete x scale that looks continuous:
+  scale_x_continuous(
+                breaks = bre_capture_counts$sort,
+                labels = rownames(bre_capture_counts)) +
+  scale_y_continuous(name = "log10 Mc proportion (cellector)",
+                     breaks = scales::pretty_breaks(n = 5)) +
+  coord_equal(clip = "off") + 
+  theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1),
+        axis.title.x = element_blank(),
+        panel.border = element_blank(),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor = element_blank()) # 6x6 in
+
+#### Specimen-level comparison of qPCR and cellector estimates
+
+qpcr_wide <- qpcr_all %>%
+  dplyr::mutate(
+    Mc_prop = dplyr::if_else(Mc_gEq_per_1e6 == 0, 1e-6, Mc_gEq_per_1e6/1e6),
+    Mc_prop_Lo95CI = dplyr::if_else(Mc_per_1e6_Lo95CI == 0, 1e-6, Mc_per_1e6_Lo95CI/1e6),
+    Mc_prop_Up95CI = dplyr::if_else(Mc_per_1e6_Up95CI == 0, 1e-6, Mc_per_1e6_Up95CI/1e6)
+  ) %>%
+  dplyr::select(samp, method, Mc_prop, Mc_prop_Lo95CI, Mc_prop_Up95CI) %>%
+  dplyr::distinct() %>%
+  tidyr::pivot_wider(names_from = method, values_from = c(Mc_prop, Mc_prop_Lo95CI, Mc_prop_Up95CI)) %>%
+  dplyr::filter(!is.na(Mc_prop_cellector), !is.na(Mc_prop_qPCR))
+names(qpcr_wide)
+
+cor_res <- qpcr_wide %>%
+  dplyr::summarise(
+    pearson_r   = cor.test(Mc_prop_qPCR, Mc_prop_cellector, method = "pearson")$estimate,
+    pearson_p   = cor.test(Mc_prop_qPCR, Mc_prop_cellector, method = "pearson")$p.value,
+    spearman_rho = cor.test(Mc_prop_qPCR, Mc_prop_cellector, method = "spearman", exact = FALSE)$estimate,
+    spearman_p   = cor.test(Mc_prop_qPCR, Mc_prop_cellector, method = "spearman", exact = FALSE)$p.value
+  )
+cor_res
+
+supfig6B <- ggplot(qpcr_wide, aes(x= Mc_prop_qPCR, y= Mc_prop_cellector)) +
+  geom_point(size = 2, alpha = 0.15, color = "red") +
+  geom_abline(linetype = "dashed", color = "blue", size = 0.5, alpha = 1) +
+  geom_errorbar(aes(xmin = Mc_prop_Lo95CI_qPCR, xmax = Mc_prop_Up95CI_qPCR), color = "red", width = 0.1, alpha = 0.5)+
+  geom_errorbar(aes(ymin = Mc_prop_Lo95CI_cellector,ymax = Mc_prop_Up95CI_cellector),color = "purple", width = 0.1, alpha = 0.5)+
+  scale_y_log10(name = "Mc proportion (cellector)",
+                breaks = c(0.000001, 0.00001, 0.0001, 0.001, 0.01, 0.1, 1),
+                labels = c("Not-Det", c(0.00001, 0.0001, 0.001, 0.01, 0.1, 1))) +
+  scale_x_log10(name = "Mc proportion (Maternal-spec qPCR)", 
+                breaks = c(0.000001, 0.00001, 0.0001, 0.001, 0.01, 0.1, 1),
+                labels = c("Not-Det", c(0.00001, 0.0001, 0.001, 0.01, 0.1, 1))) +
+  coord_fixed(ratio = 1, xlim = c(0.000001,1), ylim = c(0.000001,1)) + 
+  ggthemes::theme_few() + theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1)) +
+  annotate(geom="text", 
+           x=5e-5, y=1, 
+           label=capture.output(cat("spearman r =", 
+                                    format(round(cor_res$spearman_rho, 3), nsmall = 1))),
+           size = 3.25) +
+  annotate(geom="text", 
+           x=5e-5, y=0.3, 
+           label=capture.output(cat("p =", 
+                                    format(round(cor_res$spearman_p, 3), nsmall = 1))),
+           size = 3.25) # 4 x 4 in
+
+## Collapse replicate captures and brain regions to the proband level.
+
+eps <- 1e-6
+bre_proband_counts <- bre_capture_counts %>%
+  group_by(samp_age) %>%
+  summarise(
+    across(all_of(names(bre_capture_counts)[vapply(bre_capture_counts, is.numeric, logical(1))]), ~sum(.x, na.rm = TRUE)), # numeric columns
+    across(all_of(setdiff(names(bre_capture_counts), c("samp_age", names(bre_capture_counts)[vapply(bre_capture_counts, is.numeric, logical(1))]))), ~dplyr::first(.x)), #other columns
+    .groups = "drop"
+  )
+bre_proband_counts <- as.data.frame(bre_proband_counts)
+bre_proband_counts$NotDetected <- as.numeric(apply(bre_proband_counts[, 2:(match("NotDetected", names(bre_proband_counts))-1), drop = FALSE], 1, function(r) all(r == 0, na.rm = TRUE))) # make sure only the cols that are all zeros have NotDetected = 1 after the collapse
+bre_proband_counts$samp <- NULL ; bre_proband_counts$MMc_prop_qPCR <- NULL # rm cols that are now irrelevant
+bre_proband_counts$Mc_prop_cellector <- bre_proband_counts$Mc_cells / bre_proband_counts$total_cells
+bre_proband_counts$age <- as.numeric(unlist(lapply(strsplit(bre_proband_counts$samp_age, "yo"), `[[`, 1)))
+bre_proband_counts <- bre_proband_counts[order(bre_proband_counts$age), ] #order by age
+bre_proband_counts$sort <- 1:nrow(bre_proband_counts) # this col is necessary for the beach ball plot
+bre_proband_counts$sort <- bre_proband_counts$sort/4 # scaling for the scatter pie plot below
+bmcols.plus <- c(bmcols, "black") # include the not detected into the color palette
+names(bmcols.plus) <- c(names(bmcols), "NotDetected")
+fig3A <- ggplot() + 
+  geom_scatterpie(aes(x=sort, y=log10(Mc_prop_cellector +eps), group=samp_age, r = .16), alpha = 1,
+                  data=bre_proband_counts, cols=names(bmcols.plus), color=NA, legend_name = "Mc_by_cellector") + 
+  scale_fill_manual(values=bmcols.plus) +
+  # to trick the scatterpie with a discrete x scale that looks continuous:
+  scale_x_continuous(
+                breaks = bre_proband_counts$sort,
+                labels = bre_proband_counts$samp_age) +
+  scale_y_continuous(name = "log10 Mc proportion (cellector)",
+                     breaks = scales::pretty_breaks(n = 5), limits = c(NA, -2)) +
+  coord_equal(clip = "off") +
+  theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1),
+        axis.title.x = element_blank(),
+        panel.border = element_blank(),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor = element_blank()) # 5x5 in
+
+supfig6A
+supfig6B
+fig3A
+```
+
+## Code to create Figure 3B and the combined proband-level analysis table
+
+```{r figure_3b_control_abundance, eval=params$run_downstream_analyses}
+### Load a healthy brain dataset, processed elsewhere ###
+
+Idents(brain)<-brain$BRE_id
+
+control_proband_counts <- lapply(1:length(levels(Idents(brain))), function(j) { #parallelizing with `pbmcapply::pbmclapply` failed to run
+  sub_seu <- subset(x = brain, idents = levels(Idents(brain))[j])
+  dt <- table(sub_seu$Mc_cellector, sub_seu$viewmastR_pred) %>% as.data.frame.matrix()
+  dt[setdiff(sort(unique(brain$viewmastR_pred)), colnames(dt))] <- 0
+  dt <- dt[, sort(colnames(dt))]
+  mc_labels <- as.character(sub_seu$Mc_cellector)
+  n_mc <- sum(mc_labels == "0", na.rm = TRUE)
+  # Preserve the working analysis denominator: all QC nuclei in the capture.
+  n_total <- length(mc_labels)
+  if (n_total == 0L) stop("No nuclei were found in this capture.")
+  celltype_names <- colnames(dt)
+  if ("0" %in% rownames(dt)) {
+    dt <- dt["0", , drop = FALSE]
+  } else {
+    dt <- as.data.frame(matrix(
+      0,
+      nrow = 1L,
+      ncol = length(celltype_names),
+      dimnames = list("0", celltype_names)
+    ))
+  }
+  dt$NotDetected <- as.integer(n_mc == 0L)
+  dt$Mc_prop_cellector <- n_mc / n_total
+  dt$samp <- unique(sub_seu$patient)
+  dt$ID <- unique(sub_seu$BRE_id)
+  dt$Mc_cells <- n_mc
+  dt$total_cells <- n_total
+  rownames(dt) <- NULL
+  return(dt)
+})
+control_proband_counts <- do.call("rbind", control_proband_counts)
+rownames(control_proband_counts) <- control_proband_counts$samp
+control_proband_counts<- control_proband_counts[order(control_proband_counts$ID),]
+control_proband_counts$sort <- 1:nrow(control_proband_counts) # necessary for the scatter pie plot below
+control_proband_counts$sort <- control_proband_counts$sort/4 # scaling for the scatter pie plot below
+bmcols.plus <- c(bmcols, "black")
+names(bmcols.plus) <- c(names(bmcols), "NotDetected")
+eps <- 1e-6
+fig3B <- ggplot() + 
+  geom_scatterpie(aes(x=sort, y=log10(Mc_prop_cellector +eps), group=samp, r = .16), alpha = 1,
+                  data=control_proband_counts, cols=names(bmcols.plus), color=NA, legend_name = "Mc_by_cellector") + 
+  scale_fill_manual(values=bmcols.plus) +
+  # to trick the scatterpie with a discrete x scale that looks continuous:
+  scale_x_continuous(#name = "Samples",
+                breaks = control_proband_counts$sort,
+                labels = control_proband_counts$ID) +
+  scale_y_continuous(name = "log10 Mc proportion (cellector)",
+                     breaks = scales::pretty_breaks(n = 5), limits = c(NA, -2)) +
+  coord_equal(clip = "off") + 
+  theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1),
+        axis.title.x = element_blank(),
+        panel.border = element_blank(),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor = element_blank()) # 8x10 in
+
+control_proband_counts$samp <- NULL
+names(control_proband_counts)[names(control_proband_counts) == "ID"] <- "samp_age"
+#extracting ages of the healthy
+term_wk <- 40
+wk_per_year <- 365.25/7
+prefix <- stringr::str_extract(as.character(control_proband_counts$samp_age), "ga\\d+|\\d+(?:m|yo)")
+age_years <- rep(NA, length(prefix))
+# gestational age (negative; 0 at term)
+is_ga <- grepl("^ga\\d+", prefix)
+ga_wk <- as.numeric(sub("^ga(\\d+).*$", "\\1", prefix))
+age_years[is_ga] <- -(term_wk - ga_wk[is_ga]) / wk_per_year
+# infants in months
+is_m <- grepl("^\\d+m$", prefix)
+m <- as.numeric(sub("m$", "", prefix))
+age_years[is_m] <- m[is_m] / 12
+# years old (handles 1yoa, 20yob, etc.)
+is_yo <- grepl("^\\d+yo", prefix)
+y <- as.numeric(sub("^(\\d+)yo.*$", "\\1", prefix))
+age_years[is_yo] <- y[is_yo]
+control_proband_counts$age <- age_years
+
+# now combine (using dplyr because it handles better when cols do not match)
+dat_comb_all <- dplyr::bind_rows(control_proband_counts, bre_proband_counts) ; rownames(dat_comb_all) <- dat_comb_all$samp_age
+
+fig3B
+```
+
+## Code to create Figure 3C–D: all-age and age-restricted cell-type heatmaps
+
+The linked panels use complete-linkage hierarchical clustering with Euclidean distance, `k = 2` for proband rows, and `k = 3` for cell-type columns. Shared probands are connected between the all-age and age-restricted panels.
+
+```{r figure_3cd_celltype_heatmaps, eval=params$run_downstream_analyses}
+### matrix of Mc proportions ###
+
+suppressPackageStartupMessages({
+  library(ComplexHeatmap)
+  library(circlize)
+  library(grid)
+  library(dendextend)
+})
+
+## Prepare the all-age and age-matched matrices 
+celltype_cols <- names(dat_comb_all)[seq_len(match("NotDetected", names(dat_comb_all)) - 1L)]
+make_mc_matrix <- function(dat, celltype_cols) {
+  x <- as.matrix(dat[, celltype_cols, drop = FALSE])
+  x <- base::sweep(x, MARGIN = 1L, STATS = dat$total_cells, FUN = "/")
+  storage.mode(x) <- "double"
+  log10(x + 1e-6)
+}
+dat_all <- dat_comb_all
+mat_all <- make_mc_matrix(dat_all, celltype_cols)
+bre_age <- dat_all$age[grepl("BRE", dat_all$samp_age) & !is.na(dat_all$age)]
+mn_age <- min(bre_age) - 1
+mx_age <- max(bre_age) + 1
+keep_age <- !is.na(dat_all$age) & dat_all$age >= mn_age & dat_all$age <= mx_age
+dat_age <- dat_all[keep_age, , drop = FALSE]
+mat_age <- make_mc_matrix(dat_age, celltype_cols)
+stopifnot(identical(colnames(mat_all), colnames(mat_age)))
+
+## Shared color mapping and column clustering
+fsz <- 9
+ffc <- "plain"
+mat_rng <- range(mat_all, na.rm = TRUE)
+mc_values <- log10(dat_all$Mc_prop_cellector + 1e-6)
+mc_rng <- range(mc_values, na.rm = TRUE)
+col_fun_mat <- circlize::colorRamp2(
+  c(mat_rng[1], mean(mat_rng), mat_rng[2]),
+  c("white", "lightyellow3", "red3")
+)
+col_fun_mc <- circlize::colorRamp2(
+  c(mc_rng[1], mean(mc_rng), mc_rng[2]),
+  c("white", "lightyellow3", "blue")
+)
+col_fun_age <- circlize::colorRamp2(
+  c(-0.3449692, 6.5, 93),
+  c("white", "lightyellow3", "#66CD00")
+)
+# Use the all-age data to establish one shared cell-type dendrogram.
+hc_col <- stats::hclust(
+  stats::dist(t(mat_all), method = "euclidean"),
+  method = "complete"
+)
+col_dend_shared <- dendextend::color_branches(
+  stats::as.dendrogram(hc_col),
+  k = 3,
+  col = RColorBrewer::brewer.pal(3, "Dark2")
+)
+
+## Function that constructs either panel
+# Annotations, row names and row dendrograms are placed on the outer sides, 
+# leaving the central gap empty for the connecting curves.
+make_mc_heatmap <- function(
+    dmat, dat,
+    heatmap_name, panel_title,
+    outer_side = c("left", "right"),
+    row_height_mm = 3.4) {
+  outer_side <- match.arg(outer_side)
+  dat_index <- match(rownames(dmat), rownames(dat))
+  if (anyNA(dat_index)) stop("Some matrix row names were not found in the corresponding data frame.")
+  dat <- dat[dat_index, , drop = FALSE]
+  annr <- data.frame(
+    Cohort = ifelse(grepl("BRE", rownames(dmat)), "BRE", "HLT"),
+    "total Mc (log10)" = log10(dat$Mc_prop_cellector + 1e-6),
+    Age = dat$age,
+    row.names = rownames(dmat),
+    check.names = FALSE
+  )
+  top_ha <- ComplexHeatmap::HeatmapAnnotation(
+    CellType = colnames(dmat),
+    col = list(CellType = bmcols),
+    annotation_name_gp = grid::gpar(fontsize = fsz, fontface = ffc),
+    annotation_legend_param = list(
+      CellType = list(
+        title_gp = grid::gpar(fontsize = fsz, fontface = ffc),
+        labels_gp = grid::gpar(fontsize = fsz, fontface = ffc)
+      )
+    ),
+    annotation_name_side = "right"
+  )
+  row_ha <- ComplexHeatmap::rowAnnotation(
+    Cohort = annr$Cohort,
+    "total Mc (log10)" = annr[, "total Mc (log10)"],
+    Age = annr$Age,
+    col = list(
+      Cohort = c(HLT = "grey80", BRE = "grey30"),
+      "total Mc (log10)" = col_fun_mc,
+      Age = col_fun_age
+    ),
+    annotation_name_gp = grid::gpar(fontsize = fsz, fontface = ffc),
+    annotation_legend_param = list(
+      Cohort = list(
+        title_gp = grid::gpar(fontsize = fsz, fontface = ffc),
+        labels_gp = grid::gpar(fontsize = fsz, fontface = ffc)
+      ),
+      "total Mc (log10)" = list(
+        title_gp = grid::gpar(fontsize = fsz, fontface = ffc),
+        labels_gp = grid::gpar(fontsize = fsz, fontface = ffc)
+      ),
+      Age = list(
+        title_gp = grid::gpar(fontsize = fsz, fontface = ffc),
+        labels_gp = grid::gpar(fontsize = fsz, fontface = ffc)
+      )
+    )
+  )
+  ComplexHeatmap::Heatmap(
+    dmat,
+    name = heatmap_name,
+    column_title = panel_title,
+    column_title_gp = grid::gpar(fontsize = fsz + 1, fontface = "bold"),
+    col = col_fun_mat, #"euclidean" "maximum" "manhattan" "canberra" "binary" "minkowski" "pearson" "spearman"
+    # Rows are deliberately clustered independently in the two panels.
+    cluster_rows = TRUE,
+    clustering_distance_rows = "euclidean",
+    clustering_method_rows = "complete",
+    row_split = 2,
+    # Cell types retain exactly the same order and clustering.
+    cluster_columns = col_dend_shared,
+    column_dend_reorder = FALSE,
+    column_split = 3,
+    show_row_names = TRUE,
+    show_column_names = FALSE,
+    row_names_side = "right", # other option: `row_names_side = outer_side,`
+    row_dend_side = outer_side,
+    row_names_max_width = grid::unit(38, "mm"),
+    row_names_gp = grid::gpar(fontsize = fsz, fontface = ffc),
+    top_annotation = top_ha,
+    left_annotation = if (outer_side == "left") row_ha else NULL,
+    right_annotation = if (outer_side == "right") row_ha else NULL,
+    rect_gp = grid::gpar(col = NA),
+    row_gap = grid::unit(0, "mm"),
+    column_gap = grid::unit(0, "mm"),
+    border_gp = grid::gpar(col = "grey80", lty = 2),
+    height = grid::unit(nrow(dmat) * row_height_mm, "mm"), # Fixed physical height per patient row
+    heatmap_legend_param = list(
+      title = "Mc by subset\n(log10 prop)",
+      title_gp = grid::gpar(fontsize = fsz, fontface = ffc),
+      labels_gp = grid::gpar(fontsize = fsz, fontface = ffc)
+    )
+  )
+}
+row_height_mm <- 3.4
+ht_all <- make_mc_heatmap(
+  dmat = mat_all,
+  dat = dat_all,
+  heatmap_name = "all_ages",
+  panel_title = sprintf("All ages — %d probands", nrow(mat_all)),
+  outer_side = "left",
+  row_height_mm = row_height_mm
+)
+ht_age <- make_mc_heatmap(
+  dmat = mat_age,
+  dat = dat_age,
+  heatmap_name = "age_matched",
+  panel_title = sprintf("Age matched — %d probands", nrow(mat_age)),
+  outer_side = "left",
+  row_height_mm = row_height_mm
+)
+
+## Locate the rendered row centers
+get_row_centres <- function(
+    ht_drawn,  dmat, heatmap_name,
+    edge = c("left", "right")) {
+  edge <- match.arg(edge)
+  row_ord <- ComplexHeatmap::row_order(
+    ht_drawn,
+    name = heatmap_name
+  )
+  if (!is.list(row_ord)) row_ord <- list(row_ord)
+  column_ord <- ComplexHeatmap::column_order(
+    ht_drawn,
+    name = heatmap_name
+  )
+  n_column_slices <- if (is.list(column_ord)) length(column_ord) else 1L
+  # Use the column slice bordering the central gap.
+  column_slice <- if (edge == "right") n_column_slices else 1L
+  x_npc <- if (edge == "right") 1 else 0
+  positions <- vector("list", length(row_ord))
+  for (s in seq_along(row_ord)) {
+    local({
+      slice_id <- s
+      row_index <- row_ord[[s]]
+      ComplexHeatmap::decorate_heatmap_body(
+        heatmap_name,
+        {
+          n <- length(row_index)
+          loc <- grid::deviceLoc(
+            x = grid::unit(rep(x_npc, n), "npc"),
+            y = grid::unit(
+              1 - (seq_len(n) - 0.5) / n,
+              "npc"
+            ),
+            valueOnly = TRUE
+          )
+          positions[[slice_id]] <<- data.frame(
+            sample = rownames(dmat)[row_index],
+            x = loc$x,
+            y = loc$y,
+            stringsAsFactors = FALSE
+          )
+        },
+        row_slice = slice_id,
+        column_slice = column_slice
+      )
+    })
+  }
+  do.call(rbind, positions)
+}
+
+## Draw smooth connections
+draw_bezier_connection <- function(
+    x1,  y1, x2, y2,
+    col = grDevices::adjustcolor("grey30", alpha.f = 0.15),
+    lwd = 10) {
+  t <- seq(0, 1, length.out = 80)
+  dx <- x2 - x1
+  control1_x <- x1 + 0.40 * dx
+  control2_x <- x2 - 0.40 * dx
+  x <- (1 - t)^3 * x1 + 3 * (1 - t)^2 * t * control1_x + 3 * (1 - t) * t^2 * control2_x + t^3 * x2
+  y <- (1 - t)^3 * y1 + 3 * (1 - t)^2 * t * y1 + 3 * (1 - t) * t^2 * y2 + t^3 * y2
+  grid::grid.lines(
+    x = grid::unit(x, "inches"),
+    y = grid::unit(y, "inches"),
+    gp = grid::gpar(col = col, lwd = lwd, lineend = "butt") #you can also try "round" or "square"
+  )
+}
+draw_row_connections <- function(left_positions, right_positions) {
+  shared_samples <- intersect(
+    left_positions$sample,
+    right_positions$sample
+  )
+  left_positions <- left_positions[match(shared_samples, left_positions$sample), , drop = FALSE]
+  right_positions <- right_positions[match(shared_samples, right_positions$sample), , drop = FALSE]
+  for (i in seq_along(shared_samples)) {
+    draw_bezier_connection(
+      x1 = left_positions$x[i],
+      y1 = left_positions$y[i],
+      x2 = right_positions$x[i],
+      y2 = right_positions$y[i]
+    )
+  }
+}
+
+## Draw the complete figure
+panel_extra_mm <- 100 # Additional vertical room for column title, dendrogram, annotation and padding.
+all_panel_height_mm <- nrow(mat_all) * row_height_mm + panel_extra_mm
+age_panel_height_mm <- nrow(mat_age) * row_height_mm + panel_extra_mm
+figure_height_mm <- max(all_panel_height_mm, age_panel_height_mm) + 10
+grDevices::pdf(
+  file.path(FIG_DIR, "Mc_cellector_heatmaps_linked.pdf"),
+  width = 15,
+  height = figure_height_mm / 25.4,
+  useDingbats = FALSE
+)
+grid::grid.newpage()
+figure_layout <- grid::grid.layout(
+  nrow = 1,
+  ncol = 3,
+  widths = grid::unit(c(0.46, 0.08, 0.46), "npc")
+)
+grid::pushViewport(grid::viewport(layout = figure_layout))
+### All-age panel -------------------------------------------------------------
+grid::pushViewport(
+  grid::viewport(layout.pos.row = 1, layout.pos.col = 1)
+)
+grid::pushViewport(
+  grid::viewport(
+    y = grid::unit(1, "npc"),
+    height = grid::unit(all_panel_height_mm, "mm"),
+    just = c("center", "top"),
+    clip = "off"
+  )
+)
+ht_all_drawn <- ComplexHeatmap::draw(
+  ht_all,
+  newpage = FALSE,
+  show_heatmap_legend = FALSE,
+  show_annotation_legend = FALSE
+)
+all_positions <- get_row_centres(
+  ht_drawn = ht_all_drawn,
+  dmat = mat_all,
+  heatmap_name = "all_ages",
+  edge = "right"
+)
+grid::popViewport(2)
+### Age-matched panel ---------------------------------------------------------
+grid::pushViewport(
+  grid::viewport(layout.pos.row = 1, layout.pos.col = 3)
+)
+grid::pushViewport(
+  grid::viewport(
+    y = grid::unit(1, "npc"),
+    height = grid::unit(age_panel_height_mm, "mm"),
+    just = c("center", "top"),
+    clip = "off"
+  )
+)
+ht_age_drawn <- ComplexHeatmap::draw(
+  ht_age,
+  newpage = FALSE,
+  show_heatmap_legend = TRUE,
+  show_annotation_legend = TRUE,
+  merge_legends = TRUE
+)
+age_positions <- get_row_centres(
+  ht_drawn = ht_age_drawn,
+  dmat = mat_age,
+  heatmap_name = "age_matched",
+  edge = "left"
+)
+grid::popViewport(2)
+grid::popViewport()
+# These still work because the positions were measured on the final device.
+draw_row_connections(all_positions, age_positions)
+grDevices::dev.off()
+```
+
+## Code to create Figure 3E–F: negative-binomial age and cohort models
+
+The plotted age curve is generated from the pooled healthy-control model. The exposure offset uses R's natural logarithm, `log(total_cells / 1e5)`. The epilepsy-versus-control detection-rate ratio is estimated in a separate age-adjusted all-cohort model, and the forest panel reports pooled-healthy, study-adjusted, and Herring-only age estimates.
+
+```{r figure_3ef_negative_binomial_models, eval=params$run_downstream_analyses}
+#### Negative-binomial models of Mc detection by age and cohort ####
+dat_comb_all$study <- stringr::str_extract(rownames(dat_comb_all), "Herring|Lau|Feng|BRE")
+dat_comb_all$study <- factor(dat_comb_all$study)
+
+## Model Mc counts with the number of nuclei analyzed as the exposure.
+
+healthy <- subset(dat_comb_all, study %in% c("Herring", "Lau", "Feng"))
+healthy$study <- droplevels(healthy$study)
+healthy$age10 <- healthy$age / 10
+healthy$total_cells_100k <- healthy$total_cells / 1e5
+
+## apply negative binomial to model unadjusted age with Mc
+fit_nb_null_h <- MASS::glm.nb(
+  Mc_cells ~ offset(log(total_cells_100k)),
+  data = healthy
+)
+fit_nb_age_h <- MASS::glm.nb(
+  Mc_cells ~ age10 + offset(log(total_cells_100k)),
+  data = healthy
+)
+lrt_unadj<- stats::anova(fit_nb_null_h, fit_nb_age_h, test = "LRT") #LRT = likelihood-ratio test, also known as Wilks test, compares two nested models and asks whether the more complex model fits the data significantly better. If the more constrained model (i.e., the null hypothesis) is supported by the observed data, the two likelihoods should not differ by more than sampling error.
+summary(fit_nb_age_h)
+#Because the exposure was divided by 1e5, the intercept represents the expected Mc count per 100,000 cells. 
+#That scaling does not affect the age coefficient.
+
+## Study-adjusted model: 
+#Because Lau and Feng contain only elderly subjects, 
+#the adjusted age coefficient will be informed mostly by age variation within Herring.
+fit_nb_study_h <- MASS::glm.nb(
+  Mc_cells ~ study + offset(log(total_cells_100k)),
+  data = healthy
+)
+fit_nb_study_age_h <- MASS::glm.nb(
+  Mc_cells ~ study + age10 + offset(log(total_cells_100k)),
+  data = healthy
+)
+stats::anova(fit_nb_study_h, fit_nb_study_age_h, test = "LRT")
+summary(fit_nb_study_age_h)
+
+## Herring-only result:
+herring <- droplevels(subset(healthy, study == "Herring"))
+herring$age10 <- herring$age / 10
+herring$total_cells_100k <- herring$total_cells / 1e5
+fit_nb_null_herring <- MASS::glm.nb(
+  Mc_cells ~ offset(log(total_cells_100k)),
+  data = herring
+)
+fit_nb_age_herring <- MASS::glm.nb(
+  Mc_cells ~ age10 + offset(log(total_cells_100k)),
+  data = herring
+)
+stats::anova(fit_nb_null_herring, fit_nb_age_herring, test = "LRT")
+summary(fit_nb_age_herring)
+
+## Check whether the negative binomial handles the zeros
+mu <- stats::fitted(fit_nb_age_h)
+theta <- fit_nb_age_h$theta
+prob_zero <- (theta / (theta + mu))^theta
+c(observed_zeros = sum(healthy$Mc_cells == 0), expected_zeros = sum(prob_zero))
+
+## Test whether Mc rates differ between healthy and epilepsy brains after age adjustment.
+dat_comb_all$disease <- factor(
+  ifelse(dat_comb_all$study == "BRE", "Epilepsy", "Healthy"),
+  levels = c("Healthy", "Epilepsy")
+)
+dat_comb_all$age10 <- dat_comb_all$age / 10
+dat_comb_all$total_cells_100k <- dat_comb_all$total_cells / 1e5
+fit_nb_age_all <- MASS::glm.nb(
+  Mc_cells ~ age10 + offset(log(total_cells_100k)),
+  data = dat_comb_all
+)
+fit_nb_age_disease_all <- MASS::glm.nb(
+  Mc_cells ~ age10 + disease + offset(log(total_cells_100k)),
+  data = dat_comb_all
+)
+summary(fit_nb_age_disease_all)
+
+lrt_hlt_v_bre <- stats::anova(fit_nb_age_all, fit_nb_age_disease_all, test = "LRT")
+
+## Exponentiate the disease coefficient for the age-adjusted epilepsy-versus-healthy DRR:
+disease_ci <- stats::confint(fit_nb_age_disease_all, parm = "diseaseEpilepsy")
+DRR <- c(rate_ratio_epilepsy_vs_healthy = exp(stats::coef(fit_nb_age_disease_all)["diseaseEpilepsy"]), CI_low = exp(disease_ci[1]), CI_high = exp(disease_ci[2]))
+# For example, a disease rate ratio of 0.70 means that the expected Mc rate is
+# approximately 30% lower in epilepsy than in healthy controls after age adjustment.
+
+## Visualize results
+# Panel A: observed data plus negative-binomial fit
+dat_comb_all$Mc_per_100k <- dat_comb_all$Mc_cells / dat_comb_all$total_cells * 1e5
+dat_comb_all$disease <- factor(
+  ifelse(dat_comb_all$study == "BRE", "Epilepsy", "Healthy"),
+  levels = c("Healthy", "Epilepsy")
+)
+pred_age <- data.frame(
+  age10 = seq(
+    min(healthy$age10, na.rm = TRUE),
+    max(healthy$age10, na.rm = TRUE),
+    length.out = 200
+  ),
+  total_cells_100k = 1
+)
+
+pred_link <- stats::predict(
+  fit_nb_age_h,
+  newdata = pred_age,
+  type = "link",
+  se.fit = TRUE
+)
+
+pred_age$age <- pred_age$age10 * 10
+pred_age$fit <- exp(pred_link$fit)
+pred_age$lower <- exp(pred_link$fit - 1.96 * pred_link$se.fit)
+pred_age$upper <- exp(pred_link$fit + 1.96 * pred_link$se.fit)
+
+p_age <- ggplot2::ggplot(
+  dat_comb_all,
+  ggplot2::aes(x = age, y = Mc_per_100k)
+) +
+  ggplot2::geom_ribbon(
+    data = pred_age,
+    ggplot2::aes(x = age, ymin = lower, ymax = upper),
+    inherit.aes = FALSE,
+    fill = "grey70",
+    alpha = 0.4
+  ) +
+  ggplot2::geom_line(
+    data = pred_age,
+    ggplot2::aes(x = age, y = fit),
+    inherit.aes = FALSE,
+    color = "black",
+    linewidth = 0.9
+  ) +
+  ggplot2::geom_point(
+    ggplot2::aes(
+      color = study,
+      shape = disease,
+      size = total_cells
+    ),
+    alpha = 0.65
+  ) +
+  ggplot2::scale_shape_manual(
+    values = c(Healthy = 16, Epilepsy = 17)
+  ) +
+  ggplot2::scale_y_continuous(
+    trans = scales::pseudo_log_trans(base = 10, sigma = 1),
+    breaks = c(0, 1, 10, 100, 1000),
+    labels = scales::label_number()
+  ) +
+  ggplot2::scale_size_continuous(
+    name = "Cells analyzed",
+    breaks = function(x) 2^seq(min(log2(x)), max(log2(x)), length.out = 6),
+    range = c(1, 6),
+    labels = scales::label_number(scale_cut = scales::cut_short_scale())
+  ) +
+  ggplot2::annotate(
+    "label",
+    x = Inf,
+    y = Inf,
+    hjust = 1.05,
+    vjust = 1.2,
+    label = paste0(
+      "Epilepsy vs. Healthy (Age-adj'd)\n",
+      "DRR (Mc qty fold-change) = ", sprintf("%.2f", DRR[1]), "\n",
+      "95% CI: [", sprintf("%.2f", DRR[2]), "-", sprintf("%.2f", DRR[3]),"]\n",
+      "LRT (Wilks test) p = ", sprintf("%.1e", lrt_hlt_v_bre[2, "Pr(Chi)"])
+    ),
+    size = 3.2,
+    label.size = 0.2
+  ) +
+  ggplot2::labs(
+    x = "Age (years)",
+    y = "Mc counts per 100,000 cells (cellector)",
+    color = "Study",
+    shape = "Cohort"
+  ) +
+  ggplot2::theme_classic(base_size = 10)
+
+## Panel B: forest plot of model estimates
+extract_age_result <- function(model, label, p_value) {
+  ci <- stats::confint(model, parm = "age10")
+  data.frame(
+    model = label,
+    rate_ratio = exp(stats::coef(model)[["age10"]]),
+    lower = exp(ci[1]),
+    upper = exp(ci[2]),
+    p_value = p_value
+  )
+}
+lrt_pooled <- stats::anova(
+  fit_nb_null_h,
+  fit_nb_age_h,
+  test = "LRT"
+)[2, "Pr(Chi)"]
+
+lrt_adjusted <- stats::anova(
+  fit_nb_study_h,
+  fit_nb_study_age_h,
+  test = "LRT"
+)[2, "Pr(Chi)"]
+
+lrt_herring <- stats::anova(
+  fit_nb_null_herring,
+  fit_nb_age_herring,
+  test = "LRT"
+)[2, "Pr(Chi)"]
+
+model_results <- dplyr::bind_rows(
+  extract_age_result(fit_nb_age_h, "Pooled healthy", lrt_pooled),
+  extract_age_result(fit_nb_study_age_h, "Study adjusted", lrt_adjusted),
+  extract_age_result(fit_nb_age_herring, "Herring only", lrt_herring)
+)
+
+model_results$model <- factor(
+  model_results$model,
+  levels = rev(c("Pooled healthy", "Study adjusted", "Herring only"))
+)
+
+model_results$label <- sprintf(
+  "%.2f [%.2f–%.2f]",
+  model_results$rate_ratio,
+  model_results$lower,
+  model_results$upper
+)
+
+p_forest <- ggplot2::ggplot(
+  model_results,
+  ggplot2::aes(x = rate_ratio, y = model)
+) +
+  ggplot2::geom_vline(
+    xintercept = 1,
+    linetype = 2,
+    color = "grey50"
+  ) +
+  ggplot2::geom_segment(
+    ggplot2::aes(
+      x = lower,
+      xend = upper,
+      yend = model
+    ),
+    linewidth = 0.7
+  ) +
+  ggplot2::geom_point(size = 2.8) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      x = upper,
+      label = label
+    ),
+    hjust = -0.1,
+    size = 3
+  ) +
+  ggplot2::scale_x_log10(
+    limits = c(0.4, 1.4),
+    breaks = c(0.5, 0.75, 1, 1.25)
+  ) +
+  ggplot2::coord_cartesian(clip = "off") +
+  ggplot2::labs(
+    x = "Mc DRR per 10-year increase",
+    y = NULL
+  ) +
+  ggplot2::theme_classic(base_size = 10) +
+  ggplot2::theme(
+    axis.line.y = ggplot2::element_blank(),
+    axis.ticks.y = ggplot2::element_blank(),
+    plot.margin = ggplot2::margin(5.5, 65, 5.5, 5.5)
+  )
+
+p_age + p_forest + patchwork::plot_layout(widths = c(1.7, 1))
+p_age # 5x5 in
+p_forest # 3x4 in
+
+ggplot2::ggsave(
+  file.path(FIG_DIR, "Mc_v_age_model_corr.pdf"),
+  p_age,
+  width = 5,
+  height = 5
+)
+ggplot2::ggsave(
+  file.path(FIG_DIR, "Mc_v_age_model_forest_plot.pdf"),
+  p_forest,
+  width = 3,
+  height = 4
+)
+```
+
+# Reproducibility record
+
+The final chunk records package versions and the R environment used to regenerate the analyses.
+
+```{r session_information}
+sessionInfo()
+```

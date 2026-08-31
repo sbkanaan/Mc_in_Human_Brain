@@ -1,0 +1,10 @@
+unknown command "license" for "gh repo"
+
+Usage:  gh repo <command> [flags]
+
+Available commands:
+  clone
+  create
+  fork
+  list
+  view

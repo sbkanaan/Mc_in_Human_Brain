@@ -1,6 +1,6 @@
 ---
 title: "Microchimerism in the Human Brain: Reproducible Analysis and Figure Notebook"
-author: "Sami B. Kanaan and co-authors"
+author: "Sami B. Kanaan"
 date: "2026-08-31"
 output:
   html_document:
